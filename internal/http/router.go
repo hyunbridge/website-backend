@@ -21,7 +21,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, error) {
+func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error, error) {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -95,15 +95,15 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, error) {
 		},
 	})
 
-	healthHandler := handler.NewHealthHandler(cfg)
 	postgresStore, err := store.NewPostgresStore(
 		context.Background(),
 		cfg.PostgresDSN,
 		cfg.PostgresSchema,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	healthHandler := handler.NewHealthHandler(cfg, postgresStore)
 
 	var workspaceStore store.WorkspaceStore = postgresStore
 	publicService := publiccontent.NewService(workspaceStore, nil, nil)
@@ -200,7 +200,12 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, error) {
 	api.PATCH("/admin/profile", adminProfileHandler.UpdateProfile, adminProfileAccess)
 	api.POST("/admin/profile/password", adminProfileHandler.UpdatePassword, adminJWT)
 
-	return e, nil
+	shutdown := func() error {
+		postgresStore.Close()
+		return nil
+	}
+
+	return e, shutdown, nil
 }
 
 func startAssetDeleteGCWorker(cfg config.Config, logger *slog.Logger, postgresStore *store.PostgresStore, storage objectstorage.Client) {

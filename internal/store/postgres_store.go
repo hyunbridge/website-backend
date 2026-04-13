@@ -218,6 +218,13 @@ func (s *PostgresStore) Close() {
 	_ = s.db.Close()
 }
 
+func (s *PostgresStore) Ping(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("postgres store is not initialized")
+	}
+	return s.db.PingContext(ctx)
+}
+
 func (s *PostgresStore) ensureAdminSchema(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("postgres store is not initialized")

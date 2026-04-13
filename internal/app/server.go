@@ -8,6 +8,6 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-func NewServer(cfg config.Config, logger *slog.Logger) (*echo.Echo, error) {
+func NewServer(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error, error) {
 	return httpx.NewRouter(cfg, logger)
 }
