@@ -3,37 +3,179 @@ info:
   title: Website API
   version: 0.1.0
   description: >
-    Initial Go/Echo API contract for the website split. The first phase covers
-    health, admin authentication, content management, asset operations, and CV jobs.
+    OpenAPI contract for the Echo backend. This document mirrors the routes in
+    internal/http/router.go and the JSON shapes returned by the handlers.
 servers:
   - url: http://localhost:8080
+
+tags:
+  - name: health
+  - name: public
+  - name: contact
+  - name: cv
+  - name: auth
+  - name: assets
+  - name: admin-content
+  - name: admin-home
+  - name: admin-profile
+
 paths:
   /healthz:
     get:
+      tags: [health]
       summary: Readiness probe
       responses:
         "200":
           description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthOkResponse"
+        "503":
+          description: Database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthDegradedResponse"
+
+  /api/v1/healthz:
+    get:
+      tags: [health]
+      summary: Readiness probe
+      responses:
+        "200":
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthOkResponse"
+        "503":
+          description: Database is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthDegradedResponse"
+
   /api/v1/system/info:
     get:
+      tags: [public]
       summary: Runtime information
       responses:
         "200":
           description: Basic service metadata
-  /api/v1/tags:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RuntimeInfoResponse"
+
+  /api/v1/site/export:
     get:
-      summary: List public tags
+      tags: [public]
+      summary: Export the current published site snapshot
       responses:
         "200":
-          description: Tag list
+          description: Published site snapshot
+          headers:
+            X-Published-Commit-SHA:
+              description: Commit SHA for the exported snapshot
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicSiteExportResponse"
+        "501":
+          description: Content repository is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Published content is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/site/home:
+    get:
+      tags: [public]
+      summary: Get the public home document
+      parameters:
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
+      responses:
+        "200":
+          description: Home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+        "404":
+          description: Home document not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/posts:
     get:
+      tags: [public]
       summary: List published posts
+      parameters:
+        - in: query
+          name: page
+          schema:
+            type: integer
+            format: int32
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            format: int32
+        - in: query
+          name: tagId
+          schema:
+            type: string
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
       responses:
         "200":
           description: Post summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PostDTO"
+        "404":
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/posts/{slug}:
     get:
+      tags: [public]
       summary: Get a post by slug
       parameters:
         - in: path
@@ -41,13 +183,34 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
       responses:
         "200":
           description: Post detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostDTO"
         "404":
           description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/posts/versions/{versionId}:
     get:
+      tags: [public]
       summary: Get a published post snapshot by version ID
       parameters:
         - in: path
@@ -58,16 +221,52 @@ paths:
       responses:
         "200":
           description: Published post snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedPostVersionResponse"
         "404":
           description: Version not found or not public
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects:
     get:
+      tags: [public]
       summary: List published projects
+      parameters:
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
       responses:
         "200":
           description: Project summaries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectDTO"
+        "404":
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/{slug}:
     get:
+      tags: [public]
       summary: Get a project by slug
       parameters:
         - in: path
@@ -75,13 +274,34 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
       responses:
         "200":
           description: Project detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDTO"
         "404":
           description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/projects/versions/{versionId}:
     get:
+      tags: [public]
       summary: Get a published project snapshot by version ID
       parameters:
         - in: path
@@ -92,18 +312,174 @@ paths:
       responses:
         "200":
           description: Published project snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublishedProjectVersionResponse"
         "404":
           description: Version not found or not public
-  /api/v1/cv/content:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/tags:
     get:
-      summary: Get the public CV Notion record map
+      tags: [public]
+      summary: List public tags
+      parameters:
+        - in: query
+          name: at
+          schema:
+            type: string
+          description: Snapshot commit SHA or revision key
       responses:
         "200":
-          description: CV record map payload
+          description: Tag list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TagDTO"
+        "404":
+          description: Snapshot not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
-          description: CV source is not configured
+          description: Content service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/contact/verify-turnstile:
+    post:
+      tags: [contact]
+      summary: Verify a Turnstile token for the protected email flow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+      responses:
+        "200":
+          description: Verification succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedEmailVerifyResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Turnstile verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/contact/email-status:
+    get:
+      tags: [contact]
+      summary: Check the protected email verification token
+      parameters:
+        - in: query
+          name: token
+          schema:
+            type: string
+          description: Verification token
+      responses:
+        "200":
+          description: Verification state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedEmailStatusResponse"
+        "400":
+          description: Missing token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProtectedEmailStatusResponse"
+
+  /api/v1/cv/content:
+    get:
+      tags: [cv]
+      summary: Get the public CV content payload
+      responses:
+        "200":
+          description: CV payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CVContentResponse"
+        "502":
+          description: Failed to load CV data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/cv/pdf:
+    get:
+      tags: [cv]
+      summary: Render or fetch the public CV PDF
+      parameters:
+        - in: query
+          name: token
+          schema:
+            type: string
+          description: Turnstile verification token or bearer token
+      responses:
+        "200":
+          description: PDF bytes when storage is not configured, otherwise a download descriptor
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CVPDFResponse"
+        "401":
+          description: Turnstile verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: PDF generation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/cv/pdf-cache-status:
+    get:
+      tags: [cv]
+      summary: Inspect the CV PDF cache state
+      responses:
+        "200":
+          description: Cache metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CVPDFCacheStatusResponse"
+
   /api/v1/admin/login:
     post:
+      tags: [auth]
       summary: Bootstrap admin login
       requestBody:
         required: true
@@ -111,10 +487,7 @@ paths:
           application/json:
             schema:
               type: object
-              required:
-                - email
-                - password
-                - captchaToken
+              required: [email, password, captchaToken]
               properties:
                 email:
                   type: string
@@ -127,13 +500,2179 @@ paths:
       responses:
         "200":
           description: Access token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessToken"
+        "400":
+          description: Invalid credentials shape or missing captcha
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "401":
-          description: Invalid credentials
+          description: Invalid credentials or captcha verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /api/v1/admin/me:
     get:
-      summary: Read current admin profile
+      tags: [auth]
+      summary: Read the current admin profile
+      security:
+        - bearerAuth: []
       responses:
         "200":
           description: Authenticated admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminMeResponse"
         "401":
           description: Missing or invalid token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/assets/presign:
+    post:
+      tags: [assets]
+      summary: Create a presigned upload URL
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resourceType, resourceId, filename, contentType]
+              properties:
+                resourceType:
+                  type: string
+                  description: Resource bucket, such as post, project, or avatar
+                resourceId:
+                  type: string
+                filename:
+                  type: string
+                contentType:
+                  type: string
+      responses:
+        "200":
+          description: Presigned upload information
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PresignedUploadResponse"
+        "400":
+          description: Invalid request or content type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to presign the upload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/assets/complete:
+    post:
+      tags: [assets]
+      summary: Finalize a previously uploaded object
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resourceType, resourceId, objectKey]
+              properties:
+                resourceType:
+                  type: string
+                resourceId:
+                  type: string
+                objectKey:
+                  type: string
+      responses:
+        "200":
+          description: Upload completion status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid request or object key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Linked post or project was not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/assets/delete:
+    post:
+      tags: [assets]
+      summary: Delete a batch of objects
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keys]
+              properties:
+                keys:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: Deletion succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "400":
+          description: Invalid or empty keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to delete objects
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/dashboard:
+    get:
+      tags: [admin-content]
+      summary: Get admin dashboard counts
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Content counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardCountsResponse"
+
+  /api/v1/admin/posts:
+    get:
+      tags: [admin-content]
+      summary: List posts for the admin UI
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: includeDraft
+          schema:
+            type: boolean
+        - in: query
+          name: page
+          schema:
+            type: integer
+            format: int32
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            format: int32
+        - in: query
+          name: tagId
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Post list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PostDTO"
+    post:
+      tags: [admin-content]
+      summary: Create a post shell
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, slug, summary]
+              properties:
+                title:
+                  type: string
+                slug:
+                  type: string
+                summary:
+                  type: string
+      responses:
+        "201":
+          description: Created post
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}:
+    get:
+      tags: [admin-content]
+      summary: Get a post by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Post detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostDTO"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [admin-content]
+      summary: Patch a post
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostPatchRequest"
+      responses:
+        "200":
+          description: Updated post
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [admin-content]
+      summary: Delete a post and enqueue asset cleanup
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Asset keys to delete
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/version-state:
+    get:
+      tags: [admin-content]
+      summary: Get the current and latest version state for a post
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Version state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionStateResponse"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/versions:
+    post:
+      tags: [admin-content]
+      summary: Create a new post version
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [postId, title, summary, content]
+              properties:
+                postId:
+                  type: string
+                title:
+                  type: string
+                summary:
+                  type: string
+                content:
+                  type: string
+                changeDescription:
+                  type: string
+                  nullable: true
+      responses:
+        "201":
+          description: Created version identifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionIdResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/versions/{versionId}:
+    get:
+      tags: [admin-content]
+      summary: Get a post version by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: versionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Post version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostVersionDTO"
+        "404":
+          description: Post version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [admin-content]
+      summary: Update a post version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: versionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostVersionUpdateRequest"
+      responses:
+        "200":
+          description: Update result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionUpdateResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Post version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Published versions are immutable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/current-version:
+    post:
+      tags: [admin-content]
+      summary: Set the current post version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetCurrentVersionRequest"
+      responses:
+        "200":
+          description: Current version updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/publish:
+    post:
+      tags: [admin-content]
+      summary: Publish the current post version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Published successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Current version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/unpublish:
+    post:
+      tags: [admin-content]
+      summary: Unpublish a post
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unpublished successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/versions:
+    get:
+      tags: [admin-content]
+      summary: List versions for a post
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Version list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PostVersionDTO"
+        "404":
+          description: Post not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/posts/{id}/restore:
+    post:
+      tags: [admin-content]
+      summary: Restore a post version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreVersionRequest"
+      responses:
+        "200":
+          description: Restore completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects:
+    get:
+      tags: [admin-content]
+      summary: List projects for the admin UI
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: includeDraft
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Project list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectDTO"
+    post:
+      tags: [admin-content]
+      summary: Create a project shell
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, slug, summary]
+              properties:
+                title:
+                  type: string
+                slug:
+                  type: string
+                summary:
+                  type: string
+      responses:
+        "201":
+          description: Created project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}:
+    get:
+      tags: [admin-content]
+      summary: Get a project by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Project detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDTO"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [admin-content]
+      summary: Patch a project
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectPatchRequest"
+      responses:
+        "200":
+          description: Updated project
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [admin-content]
+      summary: Delete a project and enqueue asset cleanup
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Asset keys to delete
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/version-state:
+    get:
+      tags: [admin-content]
+      summary: Get the current and latest version state for a project
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Version state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionStateResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/versions:
+    post:
+      tags: [admin-content]
+      summary: Create a new project version
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [projectId, title, summary, content]
+              properties:
+                projectId:
+                  type: string
+                title:
+                  type: string
+                summary:
+                  type: string
+                content:
+                  type: string
+                links:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/ProjectLinkDTO"
+                changeDescription:
+                  type: string
+                  nullable: true
+      responses:
+        "201":
+          description: Created version identifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionIdResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/versions/{versionId}:
+    get:
+      tags: [admin-content]
+      summary: Get a project version by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: versionId
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Project version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectVersionDTO"
+        "404":
+          description: Project version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [admin-content]
+      summary: Update a project version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: versionId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectVersionUpdateRequest"
+      responses:
+        "200":
+          description: Update result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionUpdateResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Published versions are immutable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/current-version:
+    post:
+      tags: [admin-content]
+      summary: Set the current project version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetCurrentVersionRequest"
+      responses:
+        "200":
+          description: Current version updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/publish:
+    post:
+      tags: [admin-content]
+      summary: Publish the current project version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Published successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Current version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/unpublish:
+    post:
+      tags: [admin-content]
+      summary: Unpublish a project
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Unpublished successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/versions:
+    get:
+      tags: [admin-content]
+      summary: List versions for a project
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Version list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ProjectVersionDTO"
+        "404":
+          description: Project not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/projects/{id}/restore:
+    post:
+      tags: [admin-content]
+      summary: Restore a project version
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RestoreVersionRequest"
+      responses:
+        "200":
+          description: Restore completed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/tags:
+    get:
+      tags: [admin-content]
+      summary: List tags for the admin UI
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Tag list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TagDTO"
+    post:
+      tags: [admin-content]
+      summary: Create a tag
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TagRequest"
+      responses:
+        "201":
+          description: Created tag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/tags/{id}:
+    patch:
+      tags: [admin-content]
+      summary: Update a tag
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TagRequest"
+      responses:
+        "200":
+          description: Updated tag
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Tag not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [admin-content]
+      summary: Delete a tag
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deletion succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "404":
+          description: Tag not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/home:
+    get:
+      tags: [admin-home]
+      summary: Get the admin home document
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+
+  /api/v1/admin/home/save:
+    post:
+      tags: [admin-home]
+      summary: Save the home draft
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeDraftSaveRequest"
+      responses:
+        "200":
+          description: Updated home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/home/current-version:
+    post:
+      tags: [admin-home]
+      summary: Save a new home version
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeVersionSaveRequest"
+      responses:
+        "200":
+          description: Updated home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/home/publish:
+    post:
+      tags: [admin-home]
+      summary: Publish the current home version
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Updated home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+        "404":
+          description: Current home version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/home/versions:
+    get:
+      tags: [admin-home]
+      summary: List home versions
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Version list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/HomeVersionDTO"
+
+  /api/v1/admin/home/restore:
+    post:
+      tags: [admin-home]
+      summary: Restore a home version
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HomeVersionRestoreRequest"
+      responses:
+        "200":
+          description: Restored home document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HomeDocumentDTO"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: Home version not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/profile:
+    get:
+      tags: [admin-profile]
+      summary: Read the current admin profile
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminProfileResponse"
+        "500":
+          description: Failed to load profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    patch:
+      tags: [admin-profile]
+      summary: Update the current admin profile
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileUpdateRequest"
+      responses:
+        "200":
+          description: Updated admin profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminProfileResponse"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to update profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/profile/password:
+    post:
+      tags: [admin-profile]
+      summary: Update the admin password
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PasswordUpdateRequest"
+      responses:
+        "200":
+          description: Password updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "400":
+          description: Invalid password payload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Current password is invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          description: Failed to update password
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    OkResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+
+    SuccessResponse:
+      type: object
+      required: [success]
+      properties:
+        success:
+          type: boolean
+
+    HealthOkResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    HealthDegradedResponse:
+      type: object
+      required: [status, error]
+      properties:
+        status:
+          type: string
+          enum: [degraded]
+        error:
+          type: string
+
+    RuntimeInfoResponse:
+      type: object
+      required: [service, version, targets]
+      properties:
+        service:
+          type: string
+        version:
+          type: string
+        env:
+          type: string
+        targets:
+          type: array
+          items:
+            type: string
+
+    AccessToken:
+      type: object
+      required: [accessToken, expiresIn]
+      properties:
+        accessToken:
+          type: string
+        expiresIn:
+          type: integer
+          format: int64
+
+    AdminMeResponse:
+      type: object
+      required: [id, email, role]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+        role:
+          type: string
+
+    AdminProfileResponse:
+      type: object
+      required: [username, full_name, avatar_url, email]
+      properties:
+        username:
+          type: string
+        full_name:
+          type: string
+          nullable: true
+        avatar_url:
+          type: string
+          nullable: true
+        email:
+          type: string
+
+    TagDTO:
+      type: object
+      required: [id, name, slug]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+
+    TagRequest:
+      type: object
+      required: [name, slug]
+      properties:
+        name:
+          type: string
+        slug:
+          type: string
+
+    AuthorDTO:
+      type: object
+      required: [full_name, avatar_url]
+      properties:
+        full_name:
+          type: string
+        avatar_url:
+          type: string
+          nullable: true
+
+    ProjectLinkDTO:
+      type: object
+      required: [id, label, url, sort_order]
+      properties:
+        id:
+          type: string
+        project_id:
+          type: string
+        label:
+          type: string
+        url:
+          type: string
+        link_type:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+          format: int32
+
+    PostDTO:
+      type: object
+      required:
+        - id
+        - created_at
+        - updated_at
+        - title
+        - slug
+        - content
+        - author_id
+        - summary
+        - enable_comments
+        - tags
+        - author
+      properties:
+        id:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        content:
+          type: string
+        author_id:
+          type: string
+        summary:
+          type: string
+        cover_image:
+          type: string
+          nullable: true
+        published_at:
+          type: string
+          nullable: true
+        enable_comments:
+          type: boolean
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagDTO"
+        author:
+          $ref: "#/components/schemas/AuthorDTO"
+
+    ProjectDTO:
+      type: object
+      required:
+        - id
+        - created_at
+        - updated_at
+        - title
+        - slug
+        - content
+        - owner_id
+        - summary
+        - sort_order
+        - tags
+        - links
+        - owner
+      properties:
+        id:
+          type: string
+        created_at:
+          type: string
+        updated_at:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        content:
+          type: string
+        owner_id:
+          type: string
+        summary:
+          type: string
+        cover_image:
+          type: string
+          nullable: true
+        published_at:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+          format: int32
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagDTO"
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectLinkDTO"
+        owner:
+          $ref: "#/components/schemas/AuthorDTO"
+
+    PostVersionDTO:
+      type: object
+      required:
+        - id
+        - version_number
+        - post_id
+        - title
+        - slug
+        - content
+        - summary
+        - enable_comments
+        - tags
+        - created_at
+        - created_by
+      properties:
+        id:
+          type: string
+        version_number:
+          type: integer
+          format: int32
+        post_id:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        content:
+          type: string
+        summary:
+          type: string
+        published_at:
+          type: string
+          nullable: true
+        cover_image:
+          type: string
+          nullable: true
+        enable_comments:
+          type: boolean
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagDTO"
+        change_description:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        created_by:
+          type: string
+
+    ProjectVersionDTO:
+      type: object
+      required:
+        - id
+        - version_number
+        - project_id
+        - title
+        - slug
+        - content
+        - summary
+        - sort_order
+        - tags
+        - links
+        - created_at
+        - created_by
+      properties:
+        id:
+          type: string
+        version_number:
+          type: integer
+          format: int32
+        project_id:
+          type: string
+        title:
+          type: string
+        slug:
+          type: string
+        content:
+          type: string
+        summary:
+          type: string
+        published_at:
+          type: string
+          nullable: true
+        cover_image:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+          format: int32
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagDTO"
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectLinkDTO"
+        change_description:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        created_by:
+          type: string
+
+    HomeDocumentDTO:
+      type: object
+      required: [id, ownerId, status, data, notices]
+      properties:
+        id:
+          type: string
+        ownerId:
+          type: string
+        status:
+          type: string
+        updatedAt:
+          type: string
+          nullable: true
+        publishedAt:
+          type: string
+          nullable: true
+        currentVersionId:
+          type: string
+          nullable: true
+        publishedVersionId:
+          type: string
+          nullable: true
+        data:
+          type: object
+          additionalProperties: true
+        notices:
+          type: array
+          items:
+            type: object
+            additionalProperties:
+              type: string
+
+    HomeVersionDTO:
+      type: object
+      required:
+        - id
+        - page_id
+        - version_number
+        - title
+        - data
+        - notices
+        - created_at
+        - created_by
+      properties:
+        id:
+          type: string
+        page_id:
+          type: string
+        version_number:
+          type: integer
+          format: int32
+        title:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+        notices:
+          type: array
+          items:
+            type: object
+            additionalProperties:
+              type: string
+        summary:
+          type: string
+          nullable: true
+        change_description:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+        created_by:
+          type: string
+
+    VersionStateItemDTO:
+      type: object
+      required: [id, title, status]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+          nullable: true
+        current_version_id:
+          type: string
+          nullable: true
+        published_version_id:
+          type: string
+          nullable: true
+        status:
+          type: string
+
+    VersionStateVersionDTO:
+      type: object
+      required: [id, version_number, title, body_markdown]
+      properties:
+        id:
+          type: string
+        version_number:
+          type: integer
+          format: int32
+        title:
+          type: string
+        summary:
+          type: string
+          nullable: true
+        body_markdown:
+          type: string
+        change_description:
+          type: string
+          nullable: true
+
+    VersionStateResponse:
+      type: object
+      required: [item, currentVersion]
+      properties:
+        item:
+          $ref: "#/components/schemas/VersionStateItemDTO"
+        currentVersion:
+          $ref: "#/components/schemas/VersionStateVersionDTO"
+        latestVersion:
+          $ref: "#/components/schemas/VersionStateVersionDTO"
+          nullable: true
+
+    PublishedPostVersionResponse:
+      type: object
+      required: [id, title, summary, content]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+        content:
+          type: string
+
+    PublishedProjectVersionResponse:
+      type: object
+      required: [id, title, summary, content, links]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+        content:
+          type: string
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectLinkDTO"
+
+    PublicSiteRelease:
+      type: object
+      required: [live_commit_sha, generated_at]
+      properties:
+        live_commit_sha:
+          type: string
+        generated_at:
+          type: string
+
+    PublicSiteExportResponse:
+      type: object
+      required: [release, home, posts, projects, tags]
+      properties:
+        release:
+          $ref: "#/components/schemas/PublicSiteRelease"
+        home:
+          $ref: "#/components/schemas/HomeDocumentDTO"
+          nullable: true
+        posts:
+          type: array
+          items:
+            $ref: "#/components/schemas/PostDTO"
+        projects:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectDTO"
+        tags:
+          type: array
+          items:
+            $ref: "#/components/schemas/TagDTO"
+
+    ProtectedEmailVerifyResponse:
+      type: object
+      required: [success, token, email]
+      properties:
+        success:
+          type: boolean
+        token:
+          type: string
+        email:
+          type: string
+
+    ProtectedEmailStatusResponse:
+      type: object
+      required: [success, verified]
+      properties:
+        success:
+          type: boolean
+        verified:
+          type: boolean
+        email:
+          type: string
+          nullable: true
+
+    CVContentResponse:
+      type: object
+      additionalProperties: true
+
+    CVPDFResponse:
+      type: object
+      properties:
+        downloadUrl:
+          type: string
+        source:
+          type: string
+          enum: [cache, generated]
+
+    CVPDFCacheStatusResponse:
+      type: object
+      required: [hasCache, downloadUrl, storageConfigured, gotenbergReady]
+      properties:
+        hasCache:
+          type: boolean
+        downloadUrl:
+          type: string
+        storageConfigured:
+          type: boolean
+        gotenbergReady:
+          type: boolean
+
+    PresignedUploadResponse:
+      type: object
+      required: [url, fileUrl, key]
+      properties:
+        url:
+          type: string
+        fileUrl:
+          type: string
+        key:
+          type: string
+
+    DashboardCountsResponse:
+      type: object
+      required: [postCount, projectCount]
+      properties:
+        postCount:
+          type: integer
+          format: int32
+        projectCount:
+          type: integer
+          format: int32
+
+    VersionIdResponse:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+
+    VersionUpdateResponse:
+      type: object
+      required: [ok, id]
+      properties:
+        ok:
+          type: boolean
+        id:
+          type: string
+
+    HomeDraftSaveRequest:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+        changeDescription:
+          type: string
+          nullable: true
+        forceNewVersion:
+          type: boolean
+
+    HomeVersionSaveRequest:
+      type: object
+      properties:
+        changeDescription:
+          type: string
+          nullable: true
+
+    HomeVersionRestoreRequest:
+      type: object
+      required: [versionNumber]
+      properties:
+        versionNumber:
+          type: integer
+          format: int32
+
+    ProfileUpdateRequest:
+      type: object
+      properties:
+        full_name:
+          type: string
+          nullable: true
+        avatar_url:
+          type: string
+          nullable: true
+
+    PasswordUpdateRequest:
+      type: object
+      required: [current_password, password]
+      properties:
+        current_password:
+          type: string
+          minLength: 8
+        password:
+          type: string
+          minLength: 8
+
+    RestoreVersionRequest:
+      type: object
+      required: [versionNumber]
+      properties:
+        versionNumber:
+          type: integer
+          format: int32
+
+    SetCurrentVersionRequest:
+      type: object
+      required: [versionId, title, summary]
+      properties:
+        versionId:
+          type: string
+        title:
+          type: string
+        summary:
+          type: string
+
+    PostPatchRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          nullable: true
+        slug:
+          type: string
+          nullable: true
+        summary:
+          type: string
+          nullable: true
+        content:
+          type: string
+          nullable: true
+        cover_image:
+          type: string
+          nullable: true
+        published_at:
+          type: string
+          nullable: true
+        enable_comments:
+          type: boolean
+          nullable: true
+        tag_ids:
+          type: array
+          nullable: true
+          items:
+            type: string
+
+    ProjectPatchRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          nullable: true
+        slug:
+          type: string
+          nullable: true
+        summary:
+          type: string
+          nullable: true
+        content:
+          type: string
+          nullable: true
+        cover_image:
+          type: string
+          nullable: true
+        published_at:
+          type: string
+          nullable: true
+        sort_order:
+          type: integer
+          format: int32
+          nullable: true
+        tag_ids:
+          type: array
+          nullable: true
+          items:
+            type: string
+        links:
+          type: array
+          nullable: true
+          items:
+            $ref: "#/components/schemas/ProjectLinkDTO"
+
+    PostVersionUpdateRequest:
+      type: object
+      required: [title, summary, content]
+      properties:
+        title:
+          type: string
+        summary:
+          type: string
+        content:
+          type: string
+        change_description:
+          type: string
+          nullable: true
+
+    ProjectVersionUpdateRequest:
+      type: object
+      required: [title, summary, content]
+      properties:
+        title:
+          type: string
+        summary:
+          type: string
+        content:
+          type: string
+        links:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectLinkDTO"
+        change_description:
+          type: string
+          nullable: true

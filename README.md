@@ -44,19 +44,25 @@ api/                    OpenAPI 문서
 ## 주요 엔드포인트
  
 공개:
- 
+
 ```
 GET  /healthz
+GET  /api/v1/healthz
+GET  /api/v1/system/info
 GET  /api/v1/posts
 GET  /api/v1/posts/:slug
+GET  /api/v1/posts/versions/:versionId
 GET  /api/v1/projects
 GET  /api/v1/projects/:slug
+GET  /api/v1/projects/versions/:versionId
 GET  /api/v1/tags
-GET  /api/v1/cv/content
-GET  /api/v1/cv/pdf
 GET  /api/v1/site/home
 GET  /api/v1/site/export
 POST /api/v1/contact/verify-turnstile
+GET  /api/v1/contact/email-status
+GET  /api/v1/cv/content
+GET  /api/v1/cv/pdf
+GET  /api/v1/cv/pdf-cache-status
 ```
  
 관리자 (`/api/v1/admin/`):
@@ -67,12 +73,32 @@ GET  /me
 GET  /dashboard
 GET|PATCH /profile
 POST /profile/password
-GET  /posts, /projects, /tags, /home
-POST /home/save, /home/publish
+GET  /posts, POST /posts
+GET  /posts/:id, PATCH /posts/:id, DELETE /posts/:id
+GET  /posts/:id/version-state
+POST /posts/versions
+GET  /posts/versions/:versionId, PATCH /posts/versions/:versionId
+POST /posts/:id/current-version, /posts/:id/publish, /posts/:id/unpublish, /posts/:id/restore
+GET  /posts/:id/versions
+GET  /projects, POST /projects
+GET  /projects/:id, PATCH /projects/:id, DELETE /projects/:id
+GET  /projects/:id/version-state
+POST /projects/versions
+GET  /projects/versions/:versionId, PATCH /projects/versions/:versionId
+POST /projects/:id/current-version, /projects/:id/publish, /projects/:id/unpublish, /projects/:id/restore
+GET  /projects/:id/versions
+GET  /tags, POST /tags
+PATCH /tags/:id, DELETE /tags/:id
+GET  /home
+POST /home/save, /home/current-version, /home/publish, /home/restore
+GET  /home/versions
+GET  /profile, PATCH /profile
+POST /profile/password
 POST /assets/presign, /assets/complete, /assets/delete
 ```
  
 자세한 스키마는 `api/openapi.yaml` 참고.
+OpenAPI Generator 설정은 `api/oapi-codegen.yaml`에 있습니다.
  
 ## 개발
  
