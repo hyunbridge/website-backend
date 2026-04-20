@@ -29,11 +29,6 @@ type Config struct {
 	S3AccessKey                 string
 	S3SecretKey                 string
 	S3PublicBaseURL             string
-	GotenbergURL                string
-	GotenbergUsername           string
-	GotenbergPassword           string
-	PublicSiteURL               string
-	CVSourceURL                 string
 	NotionCVPageID              string
 	ProtectedEmail              string
 	ProtectedEmailTokenSecret   string
@@ -68,11 +63,6 @@ func Load() Config {
 		S3AccessKey:                 getEnv("S3_ACCESS_KEY", ""),
 		S3SecretKey:                 getEnv("S3_SECRET_KEY", ""),
 		S3PublicBaseURL:             getEnv("S3_PUBLIC_BASE_URL", ""),
-		GotenbergURL:                getEnv("GOTENBERG_URL", ""),
-		GotenbergUsername:           getEnv("GOTENBERG_USERNAME", ""),
-		GotenbergPassword:           getEnv("GOTENBERG_PASSWORD", ""),
-		PublicSiteURL:               getEnv("PUBLIC_SITE_URL", ""),
-		CVSourceURL:                 getEnv("CV_SOURCE_URL", ""),
 		NotionCVPageID:              getEnv("NOTION_CV_PAGE_ID", ""),
 		ProtectedEmail:              getEnv("PROTECTED_EMAIL", ""),
 		ProtectedEmailTokenSecret:   getEnv("PROTECTED_EMAIL_TOKEN_SECRET", ""),

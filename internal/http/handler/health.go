@@ -47,7 +47,7 @@ func (h HealthHandler) Info(c echo.Context) error {
 			"admin-auth",
 			"content-api",
 			"asset-api",
-			"cv-jobs",
+			"cv-content",
 		},
 	}
 	if strings.ToLower(strings.TrimSpace(h.cfg.AppEnv)) != "production" {

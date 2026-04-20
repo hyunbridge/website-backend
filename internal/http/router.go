@@ -150,8 +150,6 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 	api.POST("/contact/verify-turnstile", infrastructureHandler.VerifyProtectedEmail, publicChallengeRateLimit)
 	api.GET("/contact/email-status", infrastructureHandler.CheckProtectedEmail, publicChallengeRateLimit)
 	api.GET("/cv/content", infrastructureHandler.GetCVContent)
-	api.GET("/cv/pdf", infrastructureHandler.GetCVPDF, publicChallengeRateLimit)
-	api.GET("/cv/pdf-cache-status", infrastructureHandler.GetCVPDFCacheStatus)
 	api.POST("/admin/login", authHandler.Login, loginRateLimit)
 	api.GET("/admin/me", authHandler.Me, adminJWT)
 	api.POST("/assets/presign", infrastructureHandler.CreatePresignedUpload, adminJWT)

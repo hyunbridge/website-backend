@@ -431,52 +431,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
-  /api/v1/cv/pdf:
-    get:
-      tags: [cv]
-      summary: Render or fetch the public CV PDF
-      parameters:
-        - in: query
-          name: token
-          schema:
-            type: string
-          description: Turnstile verification token or bearer token
-      responses:
-        "200":
-          description: PDF bytes when storage is not configured, otherwise a download descriptor
-          content:
-            application/pdf:
-              schema:
-                type: string
-                format: binary
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CVPDFResponse"
-        "401":
-          description: Turnstile verification failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "502":
-          description: PDF generation failed
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-
-  /api/v1/cv/pdf-cache-status:
-    get:
-      tags: [cv]
-      summary: Inspect the CV PDF cache state
-      responses:
-        "200":
-          description: Cache metadata
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/CVPDFCacheStatusResponse"
-
   /api/v1/admin/login:
     post:
       tags: [auth]
@@ -2450,28 +2404,6 @@ components:
     CVContentResponse:
       type: object
       additionalProperties: true
-
-    CVPDFResponse:
-      type: object
-      properties:
-        downloadUrl:
-          type: string
-        source:
-          type: string
-          enum: [cache, generated]
-
-    CVPDFCacheStatusResponse:
-      type: object
-      required: [hasCache, downloadUrl, storageConfigured, gotenbergReady]
-      properties:
-        hasCache:
-          type: boolean
-        downloadUrl:
-          type: string
-        storageConfigured:
-          type: boolean
-        gotenbergReady:
-          type: boolean
 
     PresignedUploadResponse:
       type: object

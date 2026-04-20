@@ -3,7 +3,6 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,7 +12,6 @@ import (
 	"github.com/hyunbridge/website/backend/internal/config"
 	custommiddleware "github.com/hyunbridge/website/backend/internal/http/middleware"
 	internalid "github.com/hyunbridge/website/backend/internal/id"
-	"github.com/hyunbridge/website/backend/internal/platform/gotenberg"
 	"github.com/hyunbridge/website/backend/internal/platform/notion"
 	"github.com/hyunbridge/website/backend/internal/platform/objectstorage"
 	"github.com/hyunbridge/website/backend/internal/store"
@@ -36,11 +34,7 @@ func NewInfrastructureHandler(cfg config.Config, assets store.AssetAdminStore) I
 	}
 }
 
-const (
-	cvPDFPrefix        = "generated/cv"
-	cvPDFFallbackKey   = cvPDFPrefix + "/cv-latest.pdf"
-	maxAssetDeleteKeys = 100
-)
+const maxAssetDeleteKeys = 100
 
 var allowedAssetUploadContentTypes = map[string]string{
 	"image/jpeg": ".jpg",
@@ -197,101 +191,6 @@ func (h InfrastructureHandler) CheckProtectedEmail(c echo.Context) error {
 	})
 }
 
-func (h InfrastructureHandler) GetCVPDF(c echo.Context) error {
-	token := tokenFromAuthorizationOrQuery(c, "token")
-	if err := verifyTurnstile(h.cfg, token); err != nil {
-		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "captcha_verification_failed"})
-	}
-
-	if h.storage.IsConfigured() {
-		cvPayload, err := h.loadCVPayload(c.Request())
-		if err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": "failed_to_load_cv"})
-		}
-
-		lastModified := getCVLastModified(cvPayload["recordMap"])
-		objectKey := buildCVPDFObjectKey(lastModified)
-		downloadURL := h.storage.PublicURL(objectKey)
-		exists, err := h.storage.ObjectExists(objectKey)
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_read_cache"})
-		}
-		if exists {
-			return c.JSON(http.StatusOK, map[string]any{
-				"downloadUrl": downloadURL,
-				"source":      "cache",
-			})
-		}
-
-		targetURL, err := h.cvRenderTarget()
-		if err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_resolve_cv_url"})
-		}
-
-		pdf, err := gotenberg.ConvertURLToPDF(h.cfg, targetURL)
-		if err != nil {
-			return c.JSON(http.StatusBadGateway, map[string]string{"error": "failed_to_generate_pdf"})
-		}
-
-		if err := h.storage.PutObject(objectstorage.PutObjectInput{
-			Key:                objectKey,
-			Body:               pdf,
-			ContentType:        "application/pdf",
-			ContentDisposition: `attachment; filename="CV.pdf"`,
-			CacheControl:       getCVPDFCacheControl(lastModified),
-			Metadata: map[string]string{
-				"filename":   "CV.pdf",
-				"source":     "gotenberg",
-				"render_url": targetURL,
-				"revision":   lastModified,
-			},
-		}); err != nil {
-			return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_cache_pdf"})
-		}
-
-		return c.JSON(http.StatusOK, map[string]any{
-			"downloadUrl": downloadURL,
-			"source":      "generated",
-		})
-	}
-
-	targetURL, err := h.cvRenderTarget()
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_resolve_cv_url"})
-	}
-
-	pdf, err := gotenberg.ConvertURLToPDF(h.cfg, targetURL)
-	if err != nil {
-		return c.JSON(http.StatusBadGateway, map[string]string{"error": "failed_to_generate_pdf"})
-	}
-
-	return c.Blob(http.StatusOK, "application/pdf", pdf)
-}
-
-func (h InfrastructureHandler) GetCVPDFCacheStatus(c echo.Context) error {
-	hasCache := false
-	var downloadURL string
-
-	if h.storage.IsConfigured() {
-		if cvPayload, err := h.loadCVPayload(c.Request()); err == nil {
-			lastModified := getCVLastModified(cvPayload["recordMap"])
-			objectKey := buildCVPDFObjectKey(lastModified)
-			downloadURL = h.storage.PublicURL(objectKey)
-			exists, existsErr := h.storage.ObjectExists(objectKey)
-			if existsErr == nil {
-				hasCache = exists
-			}
-		}
-	}
-
-	return c.JSON(http.StatusOK, map[string]any{
-		"hasCache":          hasCache,
-		"downloadUrl":       downloadURL,
-		"storageConfigured": h.storage.IsConfigured(),
-		"gotenbergReady":    h.cfg.GotenbergURL != "",
-	})
-}
-
 func (h InfrastructureHandler) GetCVContent(c echo.Context) error {
 	payload, err := h.loadCVPayload(c.Request())
 	if err != nil {
@@ -318,29 +217,8 @@ func (h InfrastructureHandler) issueProtectedEmailToken() (string, error) {
 	return token.SignedString([]byte(h.cfg.ProtectedEmailTokenSecret))
 }
 
-func (h InfrastructureHandler) cvRenderTarget() (string, error) {
-	if strings.TrimSpace(h.cfg.CVSourceURL) != "" {
-		return strings.TrimSpace(h.cfg.CVSourceURL), nil
-	}
-	base := strings.TrimSuffix(strings.TrimSpace(h.cfg.PublicSiteURL), "/")
-	if base == "" {
-		return "", echo.NewHTTPError(http.StatusInternalServerError, "public site url is not configured")
-	}
-	parsed, err := url.Parse(base)
-	if err != nil {
-		return "", echo.NewHTTPError(http.StatusInternalServerError, "public site url is invalid")
-	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return "", echo.NewHTTPError(http.StatusInternalServerError, "public site url is invalid")
-	}
-	if strings.TrimSpace(parsed.Host) == "" {
-		return "", echo.NewHTTPError(http.StatusInternalServerError, "public site url is invalid")
-	}
-	return base + "/cv/print", nil
-}
-
 func (h InfrastructureHandler) cvPageID() (string, error) {
-	for _, candidate := range []string{h.cfg.NotionCVPageID, h.cfg.CVSourceURL} {
+	for _, candidate := range []string{h.cfg.NotionCVPageID} {
 		if candidate == "" {
 			continue
 		}
@@ -394,26 +272,6 @@ func getCVLastModified(recordMap any) string {
 		break
 	}
 	return ""
-}
-
-func buildCVPDFObjectKey(lastModified string) string {
-	if strings.TrimSpace(lastModified) == "" {
-		return cvPDFFallbackKey
-	}
-	replacer := strings.NewReplacer("/", "-", "\\", "-", ":", "-", " ", "-", ".", "-", "+", "-", "=", "-", "?", "-")
-	sanitized := replacer.Replace(lastModified)
-	sanitized = strings.Trim(sanitized, "-")
-	if sanitized == "" {
-		return cvPDFFallbackKey
-	}
-	return cvPDFPrefix + "/cv-" + sanitized + ".pdf"
-}
-
-func getCVPDFCacheControl(lastModified string) string {
-	if strings.TrimSpace(lastModified) != "" {
-		return "public, max-age=31536000, immutable"
-	}
-	return "public, max-age=60, stale-while-revalidate=86400"
 }
 
 func stringifyJSONValue(value any) string {

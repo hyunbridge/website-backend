@@ -61,8 +61,6 @@ GET  /api/v1/site/export
 POST /api/v1/contact/verify-turnstile
 GET  /api/v1/contact/email-status
 GET  /api/v1/cv/content
-GET  /api/v1/cv/pdf
-GET  /api/v1/cv/pdf-cache-status
 ```
  
 관리자 (`/api/v1/admin/`):

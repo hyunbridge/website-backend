@@ -16,24 +16,6 @@ const (
 	BearerAuthScopes = "bearerAuth.Scopes"
 )
 
-// Defines values for CVPDFResponseSource.
-const (
-	Cache     CVPDFResponseSource = "cache"
-	Generated CVPDFResponseSource = "generated"
-)
-
-// Valid indicates whether the value is a known member of the CVPDFResponseSource enum.
-func (e CVPDFResponseSource) Valid() bool {
-	switch e {
-	case Cache:
-		return true
-	case Generated:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for HealthDegradedResponseStatus.
 const (
 	Degraded HealthDegradedResponseStatus = "degraded"
@@ -93,23 +75,6 @@ type AuthorDTO struct {
 
 // CVContentResponse defines model for CVContentResponse.
 type CVContentResponse map[string]interface{}
-
-// CVPDFCacheStatusResponse defines model for CVPDFCacheStatusResponse.
-type CVPDFCacheStatusResponse struct {
-	DownloadUrl       string `json:"downloadUrl"`
-	GotenbergReady    bool   `json:"gotenbergReady"`
-	HasCache          bool   `json:"hasCache"`
-	StorageConfigured bool   `json:"storageConfigured"`
-}
-
-// CVPDFResponse defines model for CVPDFResponse.
-type CVPDFResponse struct {
-	DownloadUrl *string              `json:"downloadUrl,omitempty"`
-	Source      *CVPDFResponseSource `json:"source,omitempty"`
-}
-
-// CVPDFResponseSource defines model for CVPDFResponse.Source.
-type CVPDFResponseSource string
 
 // DashboardCountsResponse defines model for DashboardCountsResponse.
 type DashboardCountsResponse struct {
@@ -539,12 +504,6 @@ type PostApiV1ContactVerifyTurnstileJSONBody struct {
 	Token string `json:"token"`
 }
 
-// GetApiV1CvPdfParams defines parameters for GetApiV1CvPdf.
-type GetApiV1CvPdfParams struct {
-	// Token Turnstile verification token or bearer token
-	Token *string `form:"token,omitempty" json:"token,omitempty"`
-}
-
 // GetApiV1PostsParams defines parameters for GetApiV1Posts.
 type GetApiV1PostsParams struct {
 	Page     *int32  `form:"page,omitempty" json:"page,omitempty"`
@@ -809,12 +768,6 @@ type ServerInterface interface {
 	// Get the public CV content payload
 	// (GET /api/v1/cv/content)
 	GetApiV1CvContent(ctx echo.Context) error
-	// Render or fetch the public CV PDF
-	// (GET /api/v1/cv/pdf)
-	GetApiV1CvPdf(ctx echo.Context, params GetApiV1CvPdfParams) error
-	// Inspect the CV PDF cache state
-	// (GET /api/v1/cv/pdf-cache-status)
-	GetApiV1CvPdfCacheStatus(ctx echo.Context) error
 	// Readiness probe
 	// (GET /api/v1/healthz)
 	GetApiV1Healthz(ctx echo.Context) error
@@ -1616,33 +1569,6 @@ func (w *ServerInterfaceWrapper) GetApiV1CvContent(ctx echo.Context) error {
 	return err
 }
 
-// GetApiV1CvPdf converts echo context to params.
-func (w *ServerInterfaceWrapper) GetApiV1CvPdf(ctx echo.Context) error {
-	var err error
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params GetApiV1CvPdfParams
-	// ------------- Optional query parameter "token" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "token", ctx.QueryParams(), &params.Token, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		return echo.NewHTTPError(http.StatusBadRequest, fmt.Sprintf("Invalid format for parameter token: %s", err))
-	}
-
-	// Invoke the callback with all the unmarshaled arguments
-	err = w.Handler.GetApiV1CvPdf(ctx, params)
-	return err
-}
-
-// GetApiV1CvPdfCacheStatus converts echo context to params.
-func (w *ServerInterfaceWrapper) GetApiV1CvPdfCacheStatus(ctx echo.Context) error {
-	var err error
-
-	// Invoke the callback with all the unmarshaled arguments
-	err = w.Handler.GetApiV1CvPdfCacheStatus(ctx)
-	return err
-}
-
 // GetApiV1Healthz converts echo context to params.
 func (w *ServerInterfaceWrapper) GetApiV1Healthz(ctx echo.Context) error {
 	var err error
@@ -1932,8 +1858,6 @@ func RegisterHandlersWithBaseURL(router EchoRouter, si ServerInterface, baseURL 
 	router.GET(baseURL+"/api/v1/contact/email-status", wrapper.GetApiV1ContactEmailStatus)
 	router.POST(baseURL+"/api/v1/contact/verify-turnstile", wrapper.PostApiV1ContactVerifyTurnstile)
 	router.GET(baseURL+"/api/v1/cv/content", wrapper.GetApiV1CvContent)
-	router.GET(baseURL+"/api/v1/cv/pdf", wrapper.GetApiV1CvPdf)
-	router.GET(baseURL+"/api/v1/cv/pdf-cache-status", wrapper.GetApiV1CvPdfCacheStatus)
 	router.GET(baseURL+"/api/v1/healthz", wrapper.GetApiV1Healthz)
 	router.GET(baseURL+"/api/v1/posts", wrapper.GetApiV1Posts)
 	router.GET(baseURL+"/api/v1/posts/versions/:versionId", wrapper.GetApiV1PostsVersionsVersionId)

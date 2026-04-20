@@ -110,46 +110,6 @@ func TestTokenFromAuthorizationOrQuery(t *testing.T) {
 	}
 }
 
-func TestCVPDFHelpers(t *testing.T) {
-	if got := buildCVPDFObjectKey(""); got != cvPDFFallbackKey {
-		t.Fatalf("buildCVPDFObjectKey() = %q, want fallback %q", got, cvPDFFallbackKey)
-	}
-	if got := buildCVPDFObjectKey("2024/04/01 12:00:00 +0000"); got == cvPDFFallbackKey || got == "" {
-		t.Fatalf("buildCVPDFObjectKey() = %q, want sanitized object key", got)
-	}
-	if got := getCVPDFCacheControl(""); got != "public, max-age=60, stale-while-revalidate=86400" {
-		t.Fatalf("getCVPDFCacheControl() = %q, want fallback cache-control", got)
-	}
-	if got := getCVPDFCacheControl("2024-04-01T12:00:00Z"); got != "public, max-age=31536000, immutable" {
-		t.Fatalf("getCVPDFCacheControl() = %q, want immutable cache-control", got)
-	}
-}
-
-func TestCVRenderTarget(t *testing.T) {
-	h := InfrastructureHandler{cfg: config.Config{CVSourceURL: "https://cv.example.com/view"}}
-	got, err := h.cvRenderTarget()
-	if err != nil {
-		t.Fatalf("cvRenderTarget() error = %v", err)
-	}
-	if got != "https://cv.example.com/view" {
-		t.Fatalf("cvRenderTarget() = %q, want direct source url", got)
-	}
-
-	h = InfrastructureHandler{cfg: config.Config{PublicSiteURL: "https://example.com/"}}
-	got, err = h.cvRenderTarget()
-	if err != nil {
-		t.Fatalf("cvRenderTarget() error = %v", err)
-	}
-	if got != "https://example.com/cv/print" {
-		t.Fatalf("cvRenderTarget() = %q, want print route", got)
-	}
-
-	h = InfrastructureHandler{cfg: config.Config{PublicSiteURL: "://invalid"}}
-	if _, err := h.cvRenderTarget(); err == nil {
-		t.Fatalf("cvRenderTarget() error = nil, want non-nil")
-	}
-}
-
 func TestIssueProtectedEmailToken(t *testing.T) {
 	cfg := config.Config{
 		ProtectedEmailTokenSecret:   "protected-secret",
