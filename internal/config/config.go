@@ -13,12 +13,21 @@ import (
 	"github.com/joho/godotenv"
 )
 
+const (
+	minProductionSecretLength = 32
+	minTurnstileSecretLength  = 16
+)
+
 type Config struct {
 	AppEnv                      string
 	HTTPAddr                    string
 	LogLevel                    slog.Level
 	PostgresDSN                 string
 	PostgresSchema              string
+	PostgresAutoMigrate         bool
+	PostgresMaxOpenConns        int
+	PostgresMaxIdleConns        int
+	PostgresConnMaxLifetime     time.Duration
 	JWTIssuer                   string
 	JWTAudience                 string
 	JWTSecret                   string
@@ -40,19 +49,26 @@ type Config struct {
 	AssetGCInterval             time.Duration
 	AssetGCBatchSize            int
 	AssetGCMaxAttempts          int
+	AssetMaxUploadBytes         int64
 	AdminBridgeSecret           string
 	CORSAllowedOrigins          []string
 }
 
 func Load() Config {
 	loadEnv()
+	appEnv := getEnv("APP_ENV", "development")
+	autoMigrateDefault := !strings.EqualFold(strings.TrimSpace(appEnv), "production")
 
 	return Config{
-		AppEnv:                      getEnv("APP_ENV", "development"),
+		AppEnv:                      appEnv,
 		HTTPAddr:                    getEnv("HTTP_ADDR", ":8080"),
 		LogLevel:                    parseLogLevel(getEnv("LOG_LEVEL", "info")),
 		PostgresDSN:                 getEnv("POSTGRES_DSN", ""),
 		PostgresSchema:              getEnv("POSTGRES_SCHEMA", "app"),
+		PostgresAutoMigrate:         getBoolEnv("POSTGRES_AUTO_MIGRATE", autoMigrateDefault),
+		PostgresMaxOpenConns:        getIntEnv("POSTGRES_MAX_OPEN_CONNS", 10),
+		PostgresMaxIdleConns:        getIntEnv("POSTGRES_MAX_IDLE_CONNS", 5),
+		PostgresConnMaxLifetime:     getDurationEnv("POSTGRES_CONN_MAX_LIFETIME", 30*time.Minute),
 		JWTIssuer:                   getEnv("JWT_ISSUER", "website-api"),
 		JWTAudience:                 getEnv("JWT_AUDIENCE", "website-admin"),
 		JWTSecret:                   getEnv("JWT_SECRET", ""),
@@ -74,6 +90,7 @@ func Load() Config {
 		AssetGCInterval:             getDurationEnv("ASSET_GC_INTERVAL", 1*time.Minute),
 		AssetGCBatchSize:            getIntEnv("ASSET_GC_BATCH_SIZE", 50),
 		AssetGCMaxAttempts:          getIntEnv("ASSET_GC_MAX_ATTEMPTS", 20),
+		AssetMaxUploadBytes:         getInt64Env("ASSET_MAX_UPLOAD_BYTES", 10*1024*1024),
 		AdminBridgeSecret:           getEnv("ADMIN_BRIDGE_SECRET", ""),
 		CORSAllowedOrigins:          getCSVEnv("CORS_ALLOWED_ORIGINS", []string{"http://localhost:3000", "http://localhost:3001", "http://localhost:4173", "http://localhost:4321"}),
 	}
@@ -83,17 +100,35 @@ func (cfg Config) ValidateForServer() error {
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
 		return fmt.Errorf("POSTGRES_DSN is required")
 	}
+	if cfg.PostgresMaxOpenConns < 0 {
+		return fmt.Errorf("POSTGRES_MAX_OPEN_CONNS must be greater than or equal to 0")
+	}
+	if cfg.PostgresMaxIdleConns < 0 {
+		return fmt.Errorf("POSTGRES_MAX_IDLE_CONNS must be greater than or equal to 0")
+	}
+	if cfg.PostgresConnMaxLifetime < 0 {
+		return fmt.Errorf("POSTGRES_CONN_MAX_LIFETIME must be greater than or equal to 0")
+	}
+	if cfg.AccessTokenTTL <= 0 {
+		return fmt.Errorf("ACCESS_TOKEN_TTL must be greater than 0")
+	}
+	if cfg.ProtectedEmailTokenTTL <= 0 {
+		return fmt.Errorf("PROTECTED_EMAIL_TOKEN_TTL must be greater than 0")
+	}
 	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
-		if err := validateRequiredSecret("JWT_SECRET", cfg.JWTSecret, "change-me"); err != nil {
+		if err := validateRequiredSecret("JWT_SECRET", cfg.JWTSecret, minProductionSecretLength, "change-me"); err != nil {
+			return err
+		}
+		if err := validateRequiredSecret("TURNSTILE_SECRET", cfg.TurnstileSecret, minTurnstileSecretLength, "1x0000000000000000000000000000000AA"); err != nil {
 			return err
 		}
 		if cfg.AdminBridgeSecret != "" {
-			if err := validateRequiredSecret("ADMIN_BRIDGE_SECRET", cfg.AdminBridgeSecret, "change-me"); err != nil {
+			if err := validateRequiredSecret("ADMIN_BRIDGE_SECRET", cfg.AdminBridgeSecret, minProductionSecretLength, "change-me"); err != nil {
 				return err
 			}
 		}
 		if cfg.ProtectedEmail != "" {
-			if err := validateRequiredSecret("PROTECTED_EMAIL_TOKEN_SECRET", cfg.ProtectedEmailTokenSecret, "change-me-protected-email"); err != nil {
+			if err := validateRequiredSecret("PROTECTED_EMAIL_TOKEN_SECRET", cfg.ProtectedEmailTokenSecret, minProductionSecretLength, "change-me-protected-email"); err != nil {
 				return err
 			}
 		}
@@ -107,10 +142,33 @@ func (cfg Config) ValidateForServer() error {
 	if cfg.AssetGCMaxAttempts <= 0 {
 		return fmt.Errorf("ASSET_GC_MAX_ATTEMPTS must be greater than 0")
 	}
+	if cfg.AssetMaxUploadBytes <= 0 {
+		return fmt.Errorf("ASSET_MAX_UPLOAD_BYTES must be greater than 0")
+	}
+	if err := validateObjectStorageConfig(cfg); err != nil {
+		return err
+	}
 	if err := validateCORSOrigins(cfg.CORSAllowedOrigins, strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production")); err != nil {
 		return err
 	}
 
+	return nil
+}
+
+func validateObjectStorageConfig(cfg Config) error {
+	values := []string{cfg.S3Bucket, cfg.S3Endpoint, cfg.S3AccessKey, cfg.S3SecretKey}
+	configuredCount := 0
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			configuredCount++
+		}
+	}
+	if configuredCount > 0 && configuredCount < len(values) {
+		return fmt.Errorf("S3_BUCKET, S3_ENDPOINT, S3_ACCESS_KEY, and S3_SECRET_KEY must be configured together")
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") && configuredCount == len(values) && strings.TrimSpace(cfg.S3PublicBaseURL) == "" {
+		return fmt.Errorf("S3_PUBLIC_BASE_URL is required when object storage is configured in production")
+	}
 	return nil
 }
 
@@ -194,10 +252,37 @@ func getIntEnv(key string, fallback int) int {
 	return parsed
 }
 
-func validateRequiredSecret(key, value string, placeholders ...string) error {
+func getInt64Env(key string, fallback int64) int64 {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func getBoolEnv(key string, fallback bool) bool {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func validateRequiredSecret(key, value string, minLength int, placeholders ...string) error {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
 		return fmt.Errorf("%s is required in production", key)
+	}
+	if len(trimmed) < minLength {
+		return fmt.Errorf("%s must be at least %d characters in production", key, minLength)
 	}
 	for _, placeholder := range placeholders {
 		if trimmed == strings.TrimSpace(placeholder) {
@@ -230,8 +315,14 @@ func validateCORSOrigins(origins []string, production bool) error {
 		if parsed.Scheme != "http" && parsed.Scheme != "https" {
 			return fmt.Errorf("invalid CORS origin scheme for %q: must be http or https", origin)
 		}
+		if production && parsed.Scheme != "https" {
+			return fmt.Errorf("invalid CORS origin scheme for %q: production origins must use https", origin)
+		}
 		if strings.TrimSpace(parsed.Host) == "" {
 			return fmt.Errorf("invalid CORS origin host: %q", origin)
+		}
+		if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return fmt.Errorf("invalid CORS origin %q: origin must not include path, query, or fragment", origin)
 		}
 	}
 	return nil

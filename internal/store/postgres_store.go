@@ -32,6 +32,13 @@ type PostgresStore struct {
 
 var pgPositionalArgPattern = regexp.MustCompile(`\$\d+`)
 
+type PostgresOptions struct {
+	AutoMigrate     bool
+	MaxOpenConns    int
+	MaxIdleConns    int
+	ConnMaxLifetime time.Duration
+}
+
 type adminAccountRow struct {
 	ID           string
 	Email        string
@@ -99,14 +106,18 @@ type AssetDeleteGCResult struct {
 }
 
 func NewPostgresStore(ctx context.Context, dbURL string, schema string) (*PostgresStore, error) {
-	return newPostgresStore(ctx, dbURL, schema, true)
+	return newPostgresStore(ctx, dbURL, schema, true, PostgresOptions{AutoMigrate: true})
+}
+
+func NewPostgresStoreWithOptions(ctx context.Context, dbURL string, schema string, options PostgresOptions) (*PostgresStore, error) {
+	return newPostgresStore(ctx, dbURL, schema, true, options)
 }
 
 func NewPostgresStoreForInstall(ctx context.Context, dbURL string, schema string) (*PostgresStore, error) {
-	return newPostgresStore(ctx, dbURL, schema, false)
+	return newPostgresStore(ctx, dbURL, schema, false, PostgresOptions{AutoMigrate: true})
 }
 
-func newPostgresStore(ctx context.Context, dbURL string, schema string, requireBootstrap bool) (*PostgresStore, error) {
+func newPostgresStore(ctx context.Context, dbURL string, schema string, requireBootstrap bool, options PostgresOptions) (*PostgresStore, error) {
 	if strings.TrimSpace(dbURL) == "" {
 		return nil, errors.New("POSTGRES_DSN is required")
 	}
@@ -120,6 +131,7 @@ func newPostgresStore(ctx context.Context, dbURL string, schema string, requireB
 		pgdriver.WithDSN(dbURL),
 	)
 	sqlDB := sql.OpenDB(connector)
+	applyPostgresOptions(sqlDB, options)
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("ping postgres db: %w", err)
@@ -135,13 +147,15 @@ func newPostgresStore(ctx context.Context, dbURL string, schema string, requireB
 		schema:        schema,
 		tableReplacer: buildTableTokenReplacer(schema),
 	}
-	if err := store.ensureAdminSchema(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := store.ensureContentSchema(ctx); err != nil {
-		_ = db.Close()
-		return nil, err
+	if options.AutoMigrate {
+		if err := store.ensureAdminSchema(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		if err := store.ensureContentSchema(ctx); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	if requireBootstrap {
 		if err := store.ensureAdminExists(ctx); err != nil {
@@ -150,6 +164,28 @@ func newPostgresStore(ctx context.Context, dbURL string, schema string, requireB
 		}
 	}
 	return store, nil
+}
+
+func applyPostgresOptions(sqlDB *sql.DB, options PostgresOptions) {
+	if sqlDB == nil {
+		return
+	}
+	if options.MaxOpenConns > 0 {
+		sqlDB.SetMaxOpenConns(options.MaxOpenConns)
+	}
+	if options.MaxIdleConns > 0 {
+		sqlDB.SetMaxIdleConns(options.MaxIdleConns)
+	}
+	if options.ConnMaxLifetime > 0 {
+		sqlDB.SetConnMaxLifetime(options.ConnMaxLifetime)
+	}
+}
+
+func operationContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func (s *PostgresStore) ensureAdminExists(ctx context.Context) error {
@@ -444,6 +480,58 @@ ON {{content_assets}} (content_item_id, created_at DESC, object_key);
 CREATE INDEX IF NOT EXISTS idx_asset_delete_jobs_pending
 ON {{asset_delete_jobs}} (next_attempt_at ASC, created_at ASC)
 WHERE completed_at IS NULL AND abandoned_at IS NULL;
+`,
+		},
+		{
+			name: "content_items_type_check",
+			sql: `
+DO $$
+BEGIN
+  ALTER TABLE {{content_items}}
+  ADD CONSTRAINT content_items_type_check
+  CHECK (type IN ('post', 'project', 'page')) NOT VALID;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
+`,
+		},
+		{
+			name: "content_items_status_check",
+			sql: `
+DO $$
+BEGIN
+  ALTER TABLE {{content_items}}
+  ADD CONSTRAINT content_items_status_check
+  CHECK (status IN ('draft', 'published')) NOT VALID;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
+`,
+		},
+		{
+			name: "content_items_current_version_fk",
+			sql: `
+DO $$
+BEGIN
+  ALTER TABLE {{content_items}}
+  ADD CONSTRAINT content_items_current_version_fk
+  FOREIGN KEY (current_version_id) REFERENCES {{content_versions}}(id) ON DELETE SET NULL NOT VALID;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
+`,
+		},
+		{
+			name: "content_items_published_version_fk",
+			sql: `
+DO $$
+BEGIN
+  ALTER TABLE {{content_items}}
+  ADD CONSTRAINT content_items_published_version_fk
+  FOREIGN KEY (published_version_id) REFERENCES {{content_versions}}(id) ON DELETE SET NULL NOT VALID;
+EXCEPTION WHEN duplicate_object THEN
+  NULL;
+END $$;
 `,
 		},
 	}

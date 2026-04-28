@@ -95,10 +95,16 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 		},
 	})
 
-	postgresStore, err := store.NewPostgresStore(
+	postgresStore, err := store.NewPostgresStoreWithOptions(
 		context.Background(),
 		cfg.PostgresDSN,
 		cfg.PostgresSchema,
+		store.PostgresOptions{
+			AutoMigrate:     cfg.PostgresAutoMigrate,
+			MaxOpenConns:    cfg.PostgresMaxOpenConns,
+			MaxIdleConns:    cfg.PostgresMaxIdleConns,
+			ConnMaxLifetime: cfg.PostgresConnMaxLifetime,
+		},
 	)
 	if err != nil {
 		return nil, nil, err
@@ -126,7 +132,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 	}
 	adminProfileHandler := handler.NewAdminProfileHandler(workspaceStore, identityProfileStore)
 	infrastructureHandler := handler.NewInfrastructureHandler(cfg, assetAdminStore)
-	startAssetDeleteGCWorker(cfg, logger, postgresStore, storageClient)
+	stopAssetDeleteGCWorker := startAssetDeleteGCWorker(cfg, logger, postgresStore, storageClient)
 	adminJWT := custommiddleware.RequireAdminJWT(cfg)
 	adminProfileAccess := custommiddleware.RequireAdminJWTOrBridge(cfg)
 	optionalAdminAccess := custommiddleware.OptionalAdminJWTOrBridge(cfg)
@@ -199,6 +205,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 	api.POST("/admin/profile/password", adminProfileHandler.UpdatePassword, adminJWT)
 
 	shutdown := func() error {
+		stopAssetDeleteGCWorker()
 		postgresStore.Close()
 		return nil
 	}
@@ -206,17 +213,18 @@ func NewRouter(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 	return e, shutdown, nil
 }
 
-func startAssetDeleteGCWorker(cfg config.Config, logger *slog.Logger, postgresStore *store.PostgresStore, storage objectstorage.Client) {
+func startAssetDeleteGCWorker(cfg config.Config, logger *slog.Logger, postgresStore *store.PostgresStore, storage objectstorage.Client) func() {
 	if postgresStore == nil {
-		return
+		return func() {}
 	}
 	if !storage.IsConfigured() {
 		logger.Info("asset gc worker disabled: object storage not configured")
-		return
+		return func() {}
 	}
+	workerCtx, stop := context.WithCancel(context.Background())
 
 	runCycle := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(workerCtx, 30*time.Second)
 		defer cancel()
 
 		result, err := postgresStore.ProcessAssetDeleteJobs(ctx, storage, cfg.AssetGCBatchSize, cfg.AssetGCMaxAttempts)
@@ -240,12 +248,19 @@ func startAssetDeleteGCWorker(cfg config.Config, logger *slog.Logger, postgresSt
 
 		ticker := time.NewTicker(cfg.AssetGCInterval)
 		defer ticker.Stop()
-		for range ticker.C {
-			// Deletions are retried out of band so request handlers can record intent
-			// without blocking on object-storage availability.
-			runCycle()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+				// Deletions are retried out of band so request handlers can record intent
+				// without blocking on object-storage availability.
+				runCycle()
+			}
 		}
 	}()
+
+	return stop
 }
 
 type customValidator struct {
