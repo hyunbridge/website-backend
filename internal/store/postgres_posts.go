@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,12 +13,12 @@ import (
 	"github.com/uptrace/bun"
 )
 
-func (s *PostgresStore) ListPostDTOs(includeDraft bool) []PostDTO {
-	return s.ListPostDTOsFiltered(includeDraft, 0, 0, "")
+func (s *PostgresStore) ListPostDTOs(ctx context.Context, includeDraft bool) ([]PostDTO, error) {
+	return s.ListPostDTOsFiltered(ctx, includeDraft, 0, 0, "")
 }
 
-func (s *PostgresStore) ListPostDTOsFiltered(includeDraft bool, page int, pageSize int, tagID string) []PostDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListPostDTOsFiltered(ctx context.Context, includeDraft bool, page int, pageSize int, tagID string) ([]PostDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 
 	query := `
@@ -29,11 +30,39 @@ WHERE type='post'
 	if !includeDraft {
 		query += ` AND status='published' AND published_version_id IS NOT NULL`
 	}
+	if strings.TrimSpace(tagID) != "" {
+		args = append(args, strings.TrimSpace(tagID))
+		if includeDraft {
+			query += ` AND EXISTS (
+  SELECT 1
+  FROM {{content_item_tags}} AS item_tags
+  WHERE item_tags.content_item_id = {{content_items}}.id
+    AND item_tags.tag_id = $1
+)`
+		} else {
+			query += ` AND EXISTS (
+  SELECT 1
+  FROM {{content_versions}} AS published_version
+  CROSS JOIN LATERAL jsonb_array_elements_text(COALESCE(published_version.body_json->'tag_ids', '[]'::jsonb)) AS version_tag(tag_id)
+  WHERE published_version.id = {{content_items}}.published_version_id
+    AND version_tag.tag_id = $1
+)`
+		}
+	}
 	query += ` ORDER BY published_at DESC NULLS LAST, created_at DESC`
+	if pageSize > 0 {
+		if page <= 0 {
+			page = 1
+		}
+		args = append(args, pageSize, (page-1)*pageSize)
+		limitPlaceholder := len(args) - 1
+		offsetPlaceholder := len(args)
+		query += " LIMIT $" + strconv.Itoa(limitPlaceholder) + " OFFSET $" + strconv.Itoa(offsetPlaceholder)
+	}
 
 	rows, err := s.query(ctx, query, args...)
 	if err != nil {
-		return []PostDTO{}
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -55,41 +84,23 @@ WHERE type='post'
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		items = append(items, item)
 	}
-
-	if strings.TrimSpace(tagID) != "" {
-		filtered := make([]contentItemRow, 0, len(items))
-		for _, item := range items {
-			tags, tagErr := s.getTagsByContentID(ctx, []string{item.ID})
-			if tagErr != nil {
-				continue
-			}
-			matched := false
-			for _, tag := range tags[item.ID] {
-				if tag.ID == strings.TrimSpace(tagID) {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	dtos, err := s.hydratePosts(ctx, items, includeDraft)
 	if err != nil {
-		return []PostDTO{}
+		return nil, err
 	}
-	return paginatePostsDTO(dtos, page, pageSize)
+	return dtos, nil
 }
 
-func (s *PostgresStore) GetPostDTOByID(id string) (PostDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPostDTOByID(ctx context.Context, id string) (PostDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getPostItemByID(ctx, strings.TrimSpace(id))
 	if err != nil {
@@ -105,8 +116,8 @@ func (s *PostgresStore) GetPostDTOByID(id string) (PostDTO, error) {
 	return dtos[0], nil
 }
 
-func (s *PostgresStore) GetPostDTOBySlug(slug string, includeDraft bool) (PostDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPostDTOBySlug(ctx context.Context, slug string, includeDraft bool) (PostDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	query := `
 SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
@@ -131,9 +142,21 @@ WHERE type='post' AND slug=$1
 	return dtos[0], nil
 }
 
-func (s *PostgresStore) CreatePost(authorID, title, slug, summary string) (persistedPost, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) CreatePost(ctx context.Context, authorID, title, slug, summary string) (persistedPost, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return persistedPost{}, err
+	}
+	slug, err = validateSlug(slug)
+	if err != nil {
+		return persistedPost{}, err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return persistedPost{}, err
+	}
 	now := time.Now().UTC()
 	itemID := internalid.NewPersistentID()
 	versionID := internalid.NewPersistentID()
@@ -148,7 +171,7 @@ INSERT INTO {{content_items}} (
   id, type, owner_id, slug, title, summary, cover_image, status, published_at,
   current_version_id, published_version_id, source, created_at, updated_at
 ) VALUES ($1,'post',$2,$3,$4,$5,NULL,'draft',NULL,NULL,NULL,'postgres',$6,$7)
-`, itemID, normalizeOptionalString(strPtr(authorID)), strings.TrimSpace(slug), strings.TrimSpace(title), strings.TrimSpace(summary), now, now)
+`, itemID, normalizeOptionalString(strPtr(authorID)), slug, title, summary, now, now)
 	if err != nil {
 		return persistedPost{}, err
 	}
@@ -170,7 +193,7 @@ VALUES ($1,$2)
 INSERT INTO {{content_versions}} (
   id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
 ) VALUES ($1,$2,1,'draft','json',$3,$4,$5,$6,$7,$8)
-`, versionID, itemID, strings.TrimSpace(title), strings.TrimSpace(summary), initialBody, normalizeOptionalString(strPtr(authorID)), "Initial draft", now)
+`, versionID, itemID, title, summary, initialBody, normalizeOptionalString(strPtr(authorID)), "Initial draft", now)
 	if err != nil {
 		return persistedPost{}, err
 	}
@@ -190,19 +213,19 @@ WHERE id=$1
 		ID:               itemID,
 		CreatedAt:        now.Format(time.RFC3339),
 		UpdatedAt:        now.Format(time.RFC3339),
-		Title:            strings.TrimSpace(title),
-		Slug:             strings.TrimSpace(slug),
+		Title:            title,
+		Slug:             slug,
 		Content:          "",
 		AuthorID:         "",
-		Summary:          strings.TrimSpace(summary),
+		Summary:          summary,
 		EnableComments:   true,
 		CurrentVersionID: &versionID,
 		DraftDirty:       false,
 	}, nil
 }
 
-func (s *PostgresStore) PatchPost(id string, patch PostPatch) (PostDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) PatchPost(ctx context.Context, id string, patch PostPatch) (PostDTO, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -225,15 +248,24 @@ func (s *PostgresStore) PatchPost(id string, patch PostPatch) (PostDTO, error) {
 
 	nextTitle := item.Title
 	if patch.Title != nil {
-		nextTitle = strings.TrimSpace(*patch.Title)
+		nextTitle, err = validateTitle(*patch.Title)
+		if err != nil {
+			return PostDTO{}, err
+		}
 	}
 	nextSlug := deref(item.Slug, "")
 	if patch.Slug != nil {
-		nextSlug = strings.TrimSpace(*patch.Slug)
+		nextSlug, err = validateSlug(*patch.Slug)
+		if err != nil {
+			return PostDTO{}, err
+		}
 	}
 	nextSummary := deref(item.Summary, "")
 	if patch.Summary != nil {
-		nextSummary = strings.TrimSpace(*patch.Summary)
+		nextSummary, err = validateSummary(*patch.Summary)
+		if err != nil {
+			return PostDTO{}, err
+		}
 	}
 	nextCover := cloneOptionalString(item.CoverImage)
 	if patch.CoverImage != nil {
@@ -345,11 +377,11 @@ DO UPDATE SET enable_comments = EXCLUDED.enable_comments
 	if err := tx.Commit(); err != nil {
 		return PostDTO{}, err
 	}
-	return s.GetPostDTOByID(id)
+	return s.GetPostDTOByID(ctx, id)
 }
 
-func (s *PostgresStore) DeletePostWithAssets(id string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) DeletePostWithAssets(ctx context.Context, id string) ([]string, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -381,8 +413,8 @@ func (s *PostgresStore) DeletePostWithAssets(id string) ([]string, error) {
 	return assetKeys, nil
 }
 
-func (s *PostgresStore) GetPostVersionState(id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPostVersionState(ctx context.Context, id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getPostItemByID(ctx, id)
 	if err != nil {
@@ -444,9 +476,17 @@ func (s *PostgresStore) GetPostVersionState(id string) (VersionStateItemDTO, Ver
 		nil
 }
 
-func (s *PostgresStore) UpdatePostVersion(versionID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) UpdatePostVersion(ctx context.Context, versionID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return "", err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -495,7 +535,7 @@ FOR UPDATE
 UPDATE {{content_versions}}
 SET title=$2, summary=$3, body_json=$4, change_description=$5
 WHERE id=$1
-`, normalizedVersionID, strings.TrimSpace(title), strings.TrimSpace(summary), bodyJSON, normalizeOptionalString(changeDescription))
+`, normalizedVersionID, title, summary, bodyJSON, normalizeOptionalString(changeDescription))
 	if err != nil {
 		return "", err
 	}
@@ -505,7 +545,7 @@ WHERE id=$1
 UPDATE {{content_items}}
 SET title=$2, summary=$3, status=$4, updated_at=$5
 WHERE id=$1
-`, item.ID, strings.TrimSpace(title), strings.TrimSpace(summary), statusFromPublishedVersion(item.PublishedVersionID), now)
+`, item.ID, title, summary, statusFromPublishedVersion(item.PublishedVersionID), now)
 	if err != nil {
 		return "", err
 	}
@@ -515,8 +555,8 @@ WHERE id=$1
 	return normalizedVersionID, nil
 }
 
-func (s *PostgresStore) CreatePostVersion(postID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) CreatePostVersion(ctx context.Context, postID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -536,9 +576,17 @@ func (s *PostgresStore) CreatePostVersion(postID string, title string, summary s
 	return newVersionID, nil
 }
 
-func (s *PostgresStore) SetPostCurrentVersion(postID, versionID, title, summary string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) SetPostCurrentVersion(ctx context.Context, postID, versionID, title, summary string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -562,8 +610,8 @@ func (s *PostgresStore) SetPostCurrentVersion(postID, versionID, title, summary 
 	return tx.Commit()
 }
 
-func (s *PostgresStore) PublishPostCurrentVersion(postID, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) PublishPostCurrentVersion(ctx context.Context, postID, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -610,8 +658,8 @@ WHERE id=$1
 	return tx.Commit()
 }
 
-func (s *PostgresStore) UnpublishPost(postID, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) UnpublishPost(ctx context.Context, postID, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -637,8 +685,8 @@ WHERE id=$1
 	return tx.Commit()
 }
 
-func (s *PostgresStore) ListPostVersions(postID string) ([]PostVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListPostVersions(ctx context.Context, postID string) ([]PostVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getPostItemByID(ctx, postID)
 	if err != nil {
@@ -656,6 +704,8 @@ ORDER BY version_number DESC
 	defer rows.Close()
 
 	versions := make([]PostVersionDTO, 0)
+	tagIDs := make([]string, 0)
+	versionSnapshots := map[string]postVersionSnapshot{}
 	for rows.Next() {
 		var version versionRow
 		if scanErr := rows.Scan(
@@ -669,19 +719,11 @@ ORDER BY version_number DESC
 			&version.CreatedAt,
 			&version.CreatedBy,
 		); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		snapshot := decodePostSnapshot(version.BodyJSON)
-		tags := []TagDTO{}
-		if len(snapshot.TagIDs) > 0 {
-			if tagsByID, tagErr := s.getTagsByIDs(ctx, snapshot.TagIDs); tagErr == nil {
-				for _, tagID := range snapshot.TagIDs {
-					if tag, ok := tagsByID[tagID]; ok {
-						tags = append(tags, tag)
-					}
-				}
-			}
-		}
+		versionSnapshots[version.ID] = snapshot
+		tagIDs = append(tagIDs, snapshot.TagIDs...)
 		versions = append(versions, PostVersionDTO{
 			ID:                version.ID,
 			VersionNumber:     version.VersionNumber,
@@ -693,17 +735,34 @@ ORDER BY version_number DESC
 			PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
 			CoverImage:        cloneOptionalString(snapshot.CoverImage),
 			EnableComments:    snapshot.EnableComments,
-			Tags:              tags,
+			Tags:              []TagDTO{},
 			ChangeDescription: cloneOptionalString(version.ChangeDescription),
 			CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 			CreatedBy:         deref(version.CreatedBy, ""),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(tagIDs))
+	if err != nil {
+		return nil, err
+	}
+	for index := range versions {
+		snapshot := versionSnapshots[versions[index].ID]
+		tags := make([]TagDTO, 0, len(snapshot.TagIDs))
+		for _, tagID := range snapshot.TagIDs {
+			if tag, ok := tagsByID[tagID]; ok {
+				tags = append(tags, tag)
+			}
+		}
+		versions[index].Tags = tags
+	}
 	return versions, nil
 }
 
-func (s *PostgresStore) GetPostVersionByID(versionID string) (PostVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPostVersionByID(ctx context.Context, versionID string) (PostVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	version, err := s.getVersionByID(ctx, versionID)
 	if err != nil {
@@ -713,20 +772,37 @@ func (s *PostgresStore) GetPostVersionByID(versionID string) (PostVersionDTO, er
 	if err != nil {
 		return PostVersionDTO{}, err
 	}
-	versions, err := s.ListPostVersions(item.ID)
+	snapshot := decodePostSnapshot(version.BodyJSON)
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(snapshot.TagIDs))
 	if err != nil {
 		return PostVersionDTO{}, err
 	}
-	for _, candidate := range versions {
-		if candidate.ID == version.ID {
-			return candidate, nil
+	tags := make([]TagDTO, 0, len(snapshot.TagIDs))
+	for _, tagID := range snapshot.TagIDs {
+		if tag, ok := tagsByID[tagID]; ok {
+			tags = append(tags, tag)
 		}
 	}
-	return PostVersionDTO{}, ErrNotFound()
+	return PostVersionDTO{
+		ID:                version.ID,
+		VersionNumber:     version.VersionNumber,
+		PostID:            item.ID,
+		Title:             version.Title,
+		Slug:              deref(item.Slug, ""),
+		Content:           snapshot.Content,
+		Summary:           deref(version.Summary, ""),
+		PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
+		CoverImage:        cloneOptionalString(snapshot.CoverImage),
+		EnableComments:    snapshot.EnableComments,
+		Tags:              tags,
+		ChangeDescription: cloneOptionalString(version.ChangeDescription),
+		CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
+		CreatedBy:         deref(version.CreatedBy, ""),
+	}, nil
 }
 
-func (s *PostgresStore) GetPublishedPostVersionByID(versionID string) (PostVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPublishedPostVersionByID(ctx context.Context, versionID string) (PostVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	var itemID string
 	err := s.queryRow(ctx, `
@@ -740,11 +816,11 @@ WHERE type='post' AND status='published' AND published_version_id=$1
 		}
 		return PostVersionDTO{}, err
 	}
-	return s.GetPostVersionByID(versionID)
+	return s.GetPostVersionByID(ctx, versionID)
 }
 
-func (s *PostgresStore) RestorePostVersion(postID string, versionNumber int, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) RestorePostVersion(ctx context.Context, postID string, versionNumber int, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -793,23 +869,57 @@ func (s *PostgresStore) hydratePosts(ctx context.Context, items []contentItemRow
 	for _, item := range items {
 		contentIDs = append(contentIDs, item.ID)
 	}
-	tagMap, _ := s.getTagsByContentID(ctx, contentIDs)
+	tagMap, err := s.getTagsByContentID(ctx, contentIDs)
+	if err != nil {
+		return nil, err
+	}
 	postSettings := make(map[string]bool, len(items))
 	setRows, err := s.query(ctx, `
 SELECT content_item_id, enable_comments
 FROM {{post_contents}}
 WHERE content_item_id = ANY($1)
 `, contentIDs)
-	if err == nil {
-		defer setRows.Close()
-		for setRows.Next() {
-			var contentID string
-			var enableComments bool
-			if scanErr := setRows.Scan(&contentID, &enableComments); scanErr != nil {
-				continue
-			}
-			postSettings[contentID] = enableComments
+	if err != nil {
+		return nil, err
+	}
+	defer setRows.Close()
+	for setRows.Next() {
+		var contentID string
+		var enableComments bool
+		if scanErr := setRows.Scan(&contentID, &enableComments); scanErr != nil {
+			return nil, scanErr
 		}
+		postSettings[contentID] = enableComments
+	}
+	if err := setRows.Err(); err != nil {
+		return nil, err
+	}
+
+	author := s.authorDTO(ctx)
+	versionIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		versionID := deref(item.CurrentVersionID, "")
+		if !includeDraft {
+			versionID = deref(item.PublishedVersionID, "")
+		}
+		if strings.TrimSpace(versionID) != "" {
+			versionIDs = append(versionIDs, versionID)
+		}
+	}
+	versionsByID, err := s.getVersionsByIDs(ctx, versionIDs)
+	if err != nil {
+		return nil, err
+	}
+	snapshotsByVersionID := make(map[string]postVersionSnapshot, len(versionsByID))
+	snapshotTagIDs := make([]string, 0)
+	for versionID, version := range versionsByID {
+		snapshot := decodePostSnapshot(version.BodyJSON)
+		snapshotsByVersionID[versionID] = snapshot
+		snapshotTagIDs = append(snapshotTagIDs, snapshot.TagIDs...)
+	}
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(snapshotTagIDs))
+	if err != nil {
+		return nil, err
 	}
 
 	result := make([]PostDTO, 0, len(items))
@@ -821,26 +931,23 @@ WHERE content_item_id = ANY($1)
 		if strings.TrimSpace(versionID) == "" {
 			continue
 		}
-		version, versionErr := s.getVersionByID(ctx, versionID)
-		if versionErr != nil {
-			continue
+		version, ok := versionsByID[strings.TrimSpace(versionID)]
+		if !ok {
+			return nil, ErrNotFound()
 		}
-		snapshot := decodePostSnapshot(version.BodyJSON)
+		snapshot := snapshotsByVersionID[strings.TrimSpace(versionID)]
 		tags := []TagDTO{}
 		if includeDraft {
 			tags = tagMap[item.ID]
 		}
 		if len(snapshot.TagIDs) > 0 {
-			tagsByID, tagErr := s.getTagsByIDs(ctx, snapshot.TagIDs)
-			if tagErr == nil {
-				ordered := make([]TagDTO, 0, len(snapshot.TagIDs))
-				for _, tagID := range snapshot.TagIDs {
-					if tag, ok := tagsByID[tagID]; ok {
-						ordered = append(ordered, tag)
-					}
+			ordered := make([]TagDTO, 0, len(snapshot.TagIDs))
+			for _, tagID := range snapshot.TagIDs {
+				if tag, ok := tagsByID[tagID]; ok {
+					ordered = append(ordered, tag)
 				}
-				tags = ordered
 			}
+			tags = ordered
 		}
 
 		enableComments := snapshot.EnableComments
@@ -885,13 +992,21 @@ WHERE content_item_id = ANY($1)
 			PublishedAt:    toRFC3339Ptr(item.PublishedAt),
 			EnableComments: enableComments,
 			Tags:           tags,
-			Author:         s.authorDTO(),
+			Author:         author,
 		})
 	}
 	return result, nil
 }
 
 func (s *PostgresStore) createPostVersionTx(ctx context.Context, tx bun.Tx, postID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error) {
+	title, err := validateTitle(title)
+	if err != nil {
+		return "", err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return "", err
+	}
 	item, err := s.getPostItemByIDTx(ctx, tx, postID)
 	if err != nil {
 		return "", err
@@ -933,7 +1048,7 @@ WHERE content_item_id=$1
 INSERT INTO {{content_versions}} (
   id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
 ) VALUES ($1,$2,$3,'draft','json',$4,$5,$6,$7,$8,$9)
-`, versionID, item.ID, nextVersionNumber, strings.TrimSpace(title), strings.TrimSpace(summary), bodyJSON, normalizeOptionalString(strPtr(actorID)), normalizeOptionalString(changeDescription), now)
+`, versionID, item.ID, nextVersionNumber, title, summary, bodyJSON, normalizeOptionalString(strPtr(actorID)), normalizeOptionalString(changeDescription), now)
 	if err != nil {
 		return "", err
 	}
@@ -941,7 +1056,7 @@ INSERT INTO {{content_versions}} (
 UPDATE {{content_items}}
 SET title=$2, summary=$3, current_version_id=$4, status=$5, updated_at=$6
 WHERE id=$1
-`, item.ID, strings.TrimSpace(title), strings.TrimSpace(summary), versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
+`, item.ID, title, summary, versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
 	if err != nil {
 		return "", err
 	}
@@ -981,6 +1096,45 @@ FROM {{content_versions}}
 WHERE id=$1
 `, strings.TrimSpace(versionID))
 	return scanVersionRow(row)
+}
+
+func (s *PostgresStore) getVersionsByIDs(ctx context.Context, versionIDs []string) (map[string]versionRow, error) {
+	versionIDs = uniqueStrings(versionIDs)
+	if len(versionIDs) == 0 {
+		return map[string]versionRow{}, nil
+	}
+	rows, err := s.query(ctx, `
+SELECT id, content_item_id, version_number, title, summary, body_json, change_description, created_at, created_by
+FROM {{content_versions}}
+WHERE id = ANY($1)
+`, versionIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make(map[string]versionRow, len(versionIDs))
+	for rows.Next() {
+		var version versionRow
+		if scanErr := rows.Scan(
+			&version.ID,
+			&version.ContentItemID,
+			&version.VersionNumber,
+			&version.Title,
+			&version.Summary,
+			&version.BodyJSON,
+			&version.ChangeDescription,
+			&version.CreatedAt,
+			&version.CreatedBy,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		result[version.ID] = version
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (s *PostgresStore) getVersionByIDTx(ctx context.Context, tx bun.Tx, versionID string) (versionRow, error) {
@@ -1028,9 +1182,12 @@ ORDER BY created_at ASC
 	for rows.Next() {
 		var tagID string
 		if scanErr := rows.Scan(&tagID); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		tagIDs = append(tagIDs, tagID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return tagIDs, nil
 }
@@ -1056,8 +1213,8 @@ func paginatePostsDTO(posts []PostDTO, page int, pageSize int) []PostDTO {
 	return append([]PostDTO{}, posts[start:end]...)
 }
 
-func (s *PostgresStore) authorDTO() AuthorDTO {
-	profile := s.GetAdminProfile()
+func (s *PostgresStore) authorDTO(ctx context.Context) AuthorDTO {
+	profile := s.GetAdminProfile(ctx)
 	return AuthorDTO{
 		FullName:  displayName(profile),
 		AvatarURL: cloneOptionalString(profile.AvatarURL),

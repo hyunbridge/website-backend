@@ -17,8 +17,8 @@ func (s *PostgresStore) GetHome() domain.HomePayload {
 	return domain.HomePayload{}
 }
 
-func (s *PostgresStore) GetHomeDocument() HomeDocumentDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getHomeItem(ctx, true)
 	if err != nil {
@@ -78,8 +78,8 @@ func (s *PostgresStore) GetHomeDocument() HomeDocumentDTO {
 	}
 }
 
-func (s *PostgresStore) GetPublishedHomeDocument() (HomeDocumentDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPublishedHomeDocument(ctx context.Context) (HomeDocumentDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getHomeItem(ctx, false)
 	if err != nil {
@@ -105,8 +105,10 @@ func (s *PostgresStore) GetPublishedHomeDocument() (HomeDocumentDTO, error) {
 	}, nil
 }
 
-func (s *PostgresStore) SaveHomeDraft(userID string, data map[string]any, changeDescription string, forceNewVersion bool) (HomeDocumentDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) SaveHomeDraft(ctx context.Context, userID string, data map[string]any, changeDescription string, forceNewVersion bool) (HomeDocumentDTO, error) {
+	data = normalizeHomeData(data)
+
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -210,11 +212,11 @@ WHERE id=$1
 	if err := tx.Commit(); err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	return s.GetHomeDocument(), nil
+	return s.GetHomeDocument(ctx), nil
 }
 
-func (s *PostgresStore) SaveHomeVersion(userID string, changeDescription string) (HomeDocumentDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) SaveHomeVersion(ctx context.Context, userID string, changeDescription string) (HomeDocumentDTO, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -259,11 +261,11 @@ WHERE id=$1
 	if err := tx.Commit(); err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	return s.GetHomeDocument(), nil
+	return s.GetHomeDocument(ctx), nil
 }
 
-func (s *PostgresStore) ListHomeVersions() []HomeVersionDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListHomeVersions(ctx context.Context) []HomeVersionDTO {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getHomeItem(ctx, true)
 	if err != nil {
@@ -312,8 +314,8 @@ ORDER BY version_number DESC
 	return versions
 }
 
-func (s *PostgresStore) PublishHomeCurrentVersion(userID string) (HomeDocumentDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) PublishHomeCurrentVersion(ctx context.Context, userID string) (HomeDocumentDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -348,11 +350,11 @@ WHERE id=$1
 	if err := tx.Commit(); err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	return s.GetHomeDocument(), nil
+	return s.GetHomeDocument(ctx), nil
 }
 
-func (s *PostgresStore) RestoreHomeVersion(versionNumber int, userID string) (HomeDocumentDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) RestoreHomeVersion(ctx context.Context, versionNumber int, userID string) (HomeDocumentDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -379,11 +381,11 @@ WHERE id=$1
 	if err := tx.Commit(); err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	return s.GetHomeDocument(), nil
+	return s.GetHomeDocument(ctx), nil
 }
 
-func (s *PostgresStore) GetHomeVersionByID(versionID string) (HomeVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetHomeVersionByID(ctx context.Context, versionID string) (HomeVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getHomeItem(ctx, true)
 	if err != nil {
@@ -411,7 +413,7 @@ func (s *PostgresStore) GetHomeVersionByID(versionID string) (HomeVersionDTO, er
 }
 
 func (s *PostgresStore) CapturePublishedPointerSnapshot() PublishPointerSnapshot {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := operationContext(context.Background(), 10*time.Second)
 	defer cancel()
 	snapshot := PublishPointerSnapshot{
 		Posts:    []PublishPointerState{},
@@ -471,7 +473,7 @@ WHERE type='project'
 }
 
 func (s *PostgresStore) RestorePublishedPointerSnapshot(snapshot PublishPointerSnapshot) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := operationContext(context.Background(), 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -590,10 +592,10 @@ func decodeMapBody(raw []byte) map[string]any {
 	if err := json.Unmarshal(raw, &payload); err == nil && payload != nil {
 		if content, ok := payload["content"]; ok {
 			if nested, ok := content.(map[string]any); ok {
-				return nested
+				return normalizeHomeData(nested)
 			}
 		}
-		return payload
+		return normalizeHomeData(payload)
 	}
 	return map[string]any{}
 }

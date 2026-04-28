@@ -2,7 +2,7 @@ package store
 
 import internalid "github.com/hyunbridge/website/backend/internal/id"
 
-func normalizeHomeDataIDs(data map[string]any) map[string]any {
+func normalizeHomeData(data map[string]any) map[string]any {
 	if data == nil {
 		return nil
 	}
@@ -22,6 +22,8 @@ func normalizeHomeDataIDs(data map[string]any) map[string]any {
 		}
 
 		nextSection := cloneMap(section)
+		delete(nextSection, "theme")
+		delete(nextSection, "eyebrow")
 		nextSection["id"] = internalid.CanonicalizeSecondaryPersistentID(stringValueAny(nextSection["id"]))
 
 		switch nextSection["type"] {

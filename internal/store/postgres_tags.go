@@ -11,8 +11,8 @@ import (
 	"github.com/uptrace/bun"
 )
 
-func (s *PostgresStore) ListTags() []TagDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListTags(ctx context.Context) []TagDTO {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	rows, err := s.query(ctx, `SELECT id, name, slug FROM {{content_tags}} ORDER BY name ASC, slug ASC`)
 	if err != nil {
@@ -24,23 +24,34 @@ func (s *PostgresStore) ListTags() []TagDTO {
 	for rows.Next() {
 		var item TagDTO
 		if scanErr := rows.Scan(&item.ID, &item.Name, &item.Slug); scanErr != nil {
-			continue
+			return []TagDTO{}
 		}
 		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return []TagDTO{}
 	}
 	return items
 }
 
-func (s *PostgresStore) CreateTag(name, slug string) (persistedTag, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) CreateTag(ctx context.Context, name, slug string) (persistedTag, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
+	name, err := validateTagName(name)
+	if err != nil {
+		return persistedTag{}, err
+	}
+	slug, err = validateSlug(slug)
+	if err != nil {
+		return persistedTag{}, err
+	}
 	id := internalid.NewPersistentID()
 	item := persistedTag{
 		ID:   id,
-		Name: strings.TrimSpace(name),
-		Slug: strings.TrimSpace(slug),
+		Name: name,
+		Slug: slug,
 	}
-	_, err := s.exec(ctx, `
+	_, err = s.exec(ctx, `
 INSERT INTO {{content_tags}} (id, name, slug, created_at)
 VALUES ($1,$2,$3,$4)
 `, item.ID, item.Name, item.Slug, time.Now().UTC())
@@ -50,14 +61,22 @@ VALUES ($1,$2,$3,$4)
 	return item, nil
 }
 
-func (s *PostgresStore) UpdateTag(id, name, slug string) (persistedTag, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) UpdateTag(ctx context.Context, id, name, slug string) (persistedTag, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
+	name, err := validateTagName(name)
+	if err != nil {
+		return persistedTag{}, err
+	}
+	slug, err = validateSlug(slug)
+	if err != nil {
+		return persistedTag{}, err
+	}
 	commandTag, err := s.exec(ctx, `
 UPDATE {{content_tags}}
 SET name=$2, slug=$3
 WHERE id=$1
-`, strings.TrimSpace(id), strings.TrimSpace(name), strings.TrimSpace(slug))
+`, strings.TrimSpace(id), name, slug)
 	if err != nil {
 		return persistedTag{}, err
 	}
@@ -70,13 +89,13 @@ WHERE id=$1
 	}
 	return persistedTag{
 		ID:   strings.TrimSpace(id),
-		Name: strings.TrimSpace(name),
-		Slug: strings.TrimSpace(slug),
+		Name: name,
+		Slug: slug,
 	}, nil
 }
 
-func (s *PostgresStore) DeleteTag(id string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) DeleteTag(ctx context.Context, id string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	commandTag, err := s.exec(ctx, `DELETE FROM {{content_tags}} WHERE id=$1`, strings.TrimSpace(id))
 	if err != nil {
@@ -113,9 +132,12 @@ ORDER BY t.name ASC, t.slug ASC
 		var contentID string
 		var tag TagDTO
 		if scanErr := rows.Scan(&contentID, &tag.ID, &tag.Name, &tag.Slug); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		grouped[contentID] = append(grouped[contentID], tag)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return grouped, nil
 }
@@ -138,9 +160,12 @@ WHERE id = ANY($1)
 	for rows.Next() {
 		var tag TagDTO
 		if scanErr := rows.Scan(&tag.ID, &tag.Name, &tag.Slug); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		result[tag.ID] = tag
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

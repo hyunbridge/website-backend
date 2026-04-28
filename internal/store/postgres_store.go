@@ -545,8 +545,8 @@ END $$;
 	return nil
 }
 
-func (s *PostgresStore) AuthenticateAdmin(email, password string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) AuthenticateAdmin(ctx context.Context, email, password string) bool {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 	password = strings.TrimSpace(password)
 	account, err := s.getAdminByEmail(ctx, email)
@@ -561,8 +561,8 @@ func (s *PostgresStore) AuthenticateAdmin(email, password string) bool {
 	return verifyPasswordArgon2id(account.PasswordHash, password)
 }
 
-func (s *PostgresStore) GetAdminProfile() AdminProfile {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) GetAdminProfile(ctx context.Context) AdminProfile {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 	account, err := s.getFirstAdmin(ctx)
 	if err != nil {
@@ -575,8 +575,8 @@ func (s *PostgresStore) GetAdminProfile() AdminProfile {
 	return account.toAdminProfile()
 }
 
-func (s *PostgresStore) UpdateAdminProfile(fullName *string, avatarURL *string) (AdminProfile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) UpdateAdminProfile(ctx context.Context, fullName *string, avatarURL *string) (AdminProfile, error) {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 	account, err := s.getFirstAdmin(ctx)
 	if err != nil {
@@ -603,8 +603,8 @@ WHERE id=$1
 	return next.toAdminProfile(), nil
 }
 
-func (s *PostgresStore) UpdateAdminPassword(currentPassword, nextPassword string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) UpdateAdminPassword(ctx context.Context, currentPassword, nextPassword string) error {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 	account, err := s.getFirstAdmin(ctx)
 	if err != nil {
@@ -621,8 +621,8 @@ func (s *PostgresStore) UpdateAdminPassword(currentPassword, nextPassword string
 	return err
 }
 
-func (s *PostgresStore) GetOrCreateIdentityProfile(userID, email string) (AdminProfile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) GetOrCreateIdentityProfile(ctx context.Context, userID, email string) (AdminProfile, error) {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 
 	trimmedUserID := strings.TrimSpace(userID)
@@ -646,8 +646,8 @@ DO UPDATE SET email=EXCLUDED.email, username=EXCLUDED.username, updated_at=EXCLU
 	return s.getIdentityProfileByID(ctx, trimmedUserID)
 }
 
-func (s *PostgresStore) UpsertIdentityProfile(userID, email string, fullName *string, avatarURL *string) (AdminProfile, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) UpsertIdentityProfile(ctx context.Context, userID, email string, fullName *string, avatarURL *string) (AdminProfile, error) {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 
 	trimmedUserID := strings.TrimSpace(userID)
@@ -676,16 +676,38 @@ DO UPDATE SET
 	return s.getIdentityProfileByID(ctx, trimmedUserID)
 }
 
-func (s *PostgresStore) AddPostAsset(id, objectKey string) error {
-	return s.addContentAsset("post", id, objectKey)
+func (s *PostgresStore) AddPostAsset(ctx context.Context, id, objectKey string) error {
+	return s.addContentAsset(ctx, "post", id, objectKey)
 }
 
-func (s *PostgresStore) AddProjectAsset(id, objectKey string) error {
-	return s.addContentAsset("project", id, objectKey)
+func (s *PostgresStore) AddProjectAsset(ctx context.Context, id, objectKey string) error {
+	return s.addContentAsset(ctx, "project", id, objectKey)
 }
 
-func (s *PostgresStore) addContentAsset(contentType string, id string, objectKey string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (s *PostgresStore) AssetKeyExists(ctx context.Context, objectKey string) (bool, error) {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
+	defer cancel()
+
+	trimmedObjectKey := strings.TrimSpace(objectKey)
+	if trimmedObjectKey == "" {
+		return false, nil
+	}
+	var exists bool
+	err := s.queryRow(ctx, `
+SELECT EXISTS(
+  SELECT 1
+  FROM {{content_assets}}
+  WHERE object_key=$1
+)
+`, trimmedObjectKey).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func (s *PostgresStore) addContentAsset(ctx context.Context, contentType string, id string, objectKey string) error {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
 	trimmedID := strings.TrimSpace(id)
 	trimmedObjectKey := strings.TrimSpace(objectKey)
@@ -834,7 +856,7 @@ func (s *PostgresStore) ProcessAssetDeleteJobs(ctx context.Context, storage obje
 	result.Attempted = len(jobs)
 
 	for _, job := range jobs {
-		deleteErr := storage.DeleteObjects([]string{job.ObjectKey})
+		deleteErr := storage.DeleteObjects(ctx, []string{job.ObjectKey})
 		if deleteErr == nil {
 			if err := s.markAssetDeleteJobCompleted(ctx, job.ObjectKey); err != nil {
 				return result, err
@@ -1289,31 +1311,102 @@ func normalizeSQLArgs(query string, args []any) (string, []any, error) {
 	if !pgPositionalArgPattern.MatchString(query) {
 		return query, args, nil
 	}
-	matches := pgPositionalArgPattern.FindAllStringIndex(query, -1)
-	if len(matches) == 0 {
-		return query, args, nil
-	}
 	var b strings.Builder
 	b.Grow(len(query))
-	normalizedArgs := make([]any, 0, len(matches))
-	last := 0
-	for _, m := range matches {
-		start, end := m[0], m[1]
-		b.WriteString(query[last:start])
-		b.WriteByte('?')
-		n, err := strconv.Atoi(query[start+1 : end])
+	normalizedArgs := make([]any, 0, len(args))
+	replaced := false
+	inSingleQuote := false
+	for index := 0; index < len(query); {
+		ch := query[index]
+		if !inSingleQuote && ch == '-' && index+1 < len(query) && query[index+1] == '-' {
+			end := index + 2
+			for end < len(query) && query[end] != '\n' {
+				end++
+			}
+			b.WriteString(query[index:end])
+			index = end
+			continue
+		}
+		if !inSingleQuote && ch == '/' && index+1 < len(query) && query[index+1] == '*' {
+			end := index + 2
+			for end+1 < len(query) && !(query[end] == '*' && query[end+1] == '/') {
+				end++
+			}
+			if end+1 < len(query) {
+				end += 2
+			}
+			b.WriteString(query[index:end])
+			index = end
+			continue
+		}
+		if !inSingleQuote && ch == '$' {
+			if tag, ok := readPostgresDollarQuoteTag(query[index:]); ok {
+				end := index + len(tag)
+				closeAt := strings.Index(query[end:], tag)
+				if closeAt >= 0 {
+					end += closeAt + len(tag)
+					b.WriteString(query[index:end])
+					index = end
+					continue
+				}
+			}
+		}
+		if ch == '\'' {
+			b.WriteByte(ch)
+			if inSingleQuote && index+1 < len(query) && query[index+1] == '\'' {
+				b.WriteByte(query[index+1])
+				index += 2
+				continue
+			}
+			inSingleQuote = !inSingleQuote
+			index++
+			continue
+		}
+		if inSingleQuote || ch != '$' || index+1 >= len(query) || query[index+1] < '0' || query[index+1] > '9' {
+			b.WriteByte(ch)
+			index++
+			continue
+		}
+
+		end := index + 2
+		for end < len(query) && query[end] >= '0' && query[end] <= '9' {
+			end++
+		}
+		n, err := strconv.Atoi(query[index+1 : end])
 		if err != nil || n <= 0 || n > len(args) {
-			return "", nil, fmt.Errorf("invalid sql placeholder index %q", query[start:end])
+			return "", nil, fmt.Errorf("invalid sql placeholder index %q", query[index:end])
 		}
 		arg := args[n-1]
 		if bytes, ok := arg.([]byte); ok {
 			arg = string(bytes)
 		}
+		b.WriteByte('?')
 		normalizedArgs = append(normalizedArgs, arg)
-		last = end
+		replaced = true
+		index = end
 	}
-	b.WriteString(query[last:])
+	if !replaced {
+		return query, args, nil
+	}
 	return b.String(), normalizedArgs, nil
+}
+
+func readPostgresDollarQuoteTag(input string) (string, bool) {
+	if input == "" || input[0] != '$' {
+		return "", false
+	}
+	for index := 1; index < len(input); index++ {
+		ch := input[index]
+		if ch == '$' {
+			return input[:index+1], true
+		}
+		isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+		isDigit := ch >= '0' && ch <= '9'
+		if ch != '_' && !isAlpha && !isDigit {
+			return "", false
+		}
+	}
+	return "", false
 }
 
 func (s *PostgresStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {

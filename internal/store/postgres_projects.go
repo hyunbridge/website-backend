@@ -14,8 +14,8 @@ import (
 	"github.com/uptrace/bun"
 )
 
-func (s *PostgresStore) ListProjectDTOs(includeDraft bool) []ProjectDTO {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListProjectDTOs(ctx context.Context, includeDraft bool) ([]ProjectDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 
 	query := `
@@ -29,7 +29,7 @@ WHERE type='project'
 	query += ` ORDER BY published_at DESC NULLS LAST, created_at DESC`
 	rows, err := s.query(ctx, query)
 	if err != nil {
-		return []ProjectDTO{}
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -51,13 +51,16 @@ WHERE type='project'
 			&item.CreatedAt,
 			&item.UpdatedAt,
 		); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		items = append(items, item)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	dtos, err := s.hydrateProjects(ctx, items, includeDraft)
 	if err != nil {
-		return []ProjectDTO{}
+		return nil, err
 	}
 	sort.Slice(dtos, func(i, j int) bool {
 		if dtos[i].SortOrder != dtos[j].SortOrder {
@@ -65,11 +68,11 @@ WHERE type='project'
 		}
 		return dtos[i].CreatedAt > dtos[j].CreatedAt
 	})
-	return dtos
+	return dtos, nil
 }
 
-func (s *PostgresStore) GetProjectDTOByID(id string) (ProjectDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetProjectDTOByID(ctx context.Context, id string) (ProjectDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getProjectItemByID(ctx, id)
 	if err != nil {
@@ -85,8 +88,8 @@ func (s *PostgresStore) GetProjectDTOByID(id string) (ProjectDTO, error) {
 	return dtos[0], nil
 }
 
-func (s *PostgresStore) GetProjectDTOBySlug(slug string, includeDraft bool) (ProjectDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (ProjectDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	query := `
 SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
@@ -110,9 +113,21 @@ WHERE type='project' AND slug=$1
 	return dtos[0], nil
 }
 
-func (s *PostgresStore) CreateProject(ownerID, title, slug, summary string) (persistedProject, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) CreateProject(ctx context.Context, ownerID, title, slug, summary string) (persistedProject, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return persistedProject{}, err
+	}
+	slug, err = validateSlug(slug)
+	if err != nil {
+		return persistedProject{}, err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return persistedProject{}, err
+	}
 	now := time.Now().UTC()
 	itemID := internalid.NewPersistentID()
 	versionID := internalid.NewPersistentID()
@@ -127,7 +142,7 @@ INSERT INTO {{content_items}} (
   id, type, owner_id, slug, title, summary, cover_image, status, published_at,
   current_version_id, published_version_id, source, created_at, updated_at
 ) VALUES ($1,'project',$2,$3,$4,$5,NULL,'draft',NULL,NULL,NULL,'postgres',$6,$7)
-`, itemID, normalizeOptionalString(strPtr(ownerID)), strings.TrimSpace(slug), strings.TrimSpace(title), strings.TrimSpace(summary), now, now)
+`, itemID, normalizeOptionalString(strPtr(ownerID)), slug, title, summary, now, now)
 	if err != nil {
 		return persistedProject{}, err
 	}
@@ -148,7 +163,7 @@ VALUES ($1,$2,$3)
 INSERT INTO {{content_versions}} (
   id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
 ) VALUES ($1,$2,1,'draft','json',$3,$4,$5,$6,$7,$8)
-`, versionID, itemID, strings.TrimSpace(title), strings.TrimSpace(summary), initialBody, normalizeOptionalString(strPtr(ownerID)), "Initial draft", now)
+`, versionID, itemID, title, summary, initialBody, normalizeOptionalString(strPtr(ownerID)), "Initial draft", now)
 	if err != nil {
 		return persistedProject{}, err
 	}
@@ -167,19 +182,19 @@ WHERE id=$1
 		ID:               itemID,
 		CreatedAt:        now.Format(time.RFC3339),
 		UpdatedAt:        now.Format(time.RFC3339),
-		Title:            strings.TrimSpace(title),
-		Slug:             strings.TrimSpace(slug),
+		Title:            title,
+		Slug:             slug,
 		Content:          "",
 		OwnerID:          "",
-		Summary:          strings.TrimSpace(summary),
+		Summary:          summary,
 		SortOrder:        0,
 		Links:            []ProjectLink{},
 		CurrentVersionID: &versionID,
 	}, nil
 }
 
-func (s *PostgresStore) PatchProject(id string, patch ProjectPatch) (ProjectDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) PatchProject(ctx context.Context, id string, patch ProjectPatch) (ProjectDTO, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -202,15 +217,24 @@ func (s *PostgresStore) PatchProject(id string, patch ProjectPatch) (ProjectDTO,
 
 	nextTitle := item.Title
 	if patch.Title != nil {
-		nextTitle = strings.TrimSpace(*patch.Title)
+		nextTitle, err = validateTitle(*patch.Title)
+		if err != nil {
+			return ProjectDTO{}, err
+		}
 	}
 	nextSlug := deref(item.Slug, "")
 	if patch.Slug != nil {
-		nextSlug = strings.TrimSpace(*patch.Slug)
+		nextSlug, err = validateSlug(*patch.Slug)
+		if err != nil {
+			return ProjectDTO{}, err
+		}
 	}
 	nextSummary := deref(item.Summary, "")
 	if patch.Summary != nil {
-		nextSummary = strings.TrimSpace(*patch.Summary)
+		nextSummary, err = validateSummary(*patch.Summary)
+		if err != nil {
+			return ProjectDTO{}, err
+		}
 	}
 	nextCover := cloneOptionalString(item.CoverImage)
 	if patch.CoverImage != nil {
@@ -322,11 +346,11 @@ DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
 	if err := tx.Commit(); err != nil {
 		return ProjectDTO{}, err
 	}
-	return s.GetProjectDTOByID(id)
+	return s.GetProjectDTOByID(ctx, id)
 }
 
-func (s *PostgresStore) DeleteProjectWithAssets(id string) ([]string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) DeleteProjectWithAssets(ctx context.Context, id string) ([]string, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -358,8 +382,8 @@ func (s *PostgresStore) DeleteProjectWithAssets(id string) ([]string, error) {
 	return assetKeys, nil
 }
 
-func (s *PostgresStore) GetProjectVersionState(id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetProjectVersionState(ctx context.Context, id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getProjectItemByID(ctx, id)
 	if err != nil {
@@ -418,9 +442,17 @@ func (s *PostgresStore) GetProjectVersionState(id string) (VersionStateItemDTO, 
 		nil
 }
 
-func (s *PostgresStore) UpdateProjectVersion(versionID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) UpdateProjectVersion(ctx context.Context, versionID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return "", err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -475,7 +507,7 @@ FOR UPDATE
 UPDATE {{content_versions}}
 SET title=$2, summary=$3, body_json=$4, change_description=$5
 WHERE id=$1
-`, normalizedVersionID, strings.TrimSpace(title), strings.TrimSpace(summary), bodyJSON, normalizeOptionalString(changeDescription))
+`, normalizedVersionID, title, summary, bodyJSON, normalizeOptionalString(changeDescription))
 	if err != nil {
 		return "", err
 	}
@@ -485,7 +517,7 @@ WHERE id=$1
 UPDATE {{content_items}}
 SET title=$2, summary=$3, status=$4, updated_at=$5
 WHERE id=$1
-`, item.ID, strings.TrimSpace(title), strings.TrimSpace(summary), statusFromPublishedVersion(item.PublishedVersionID), now)
+`, item.ID, title, summary, statusFromPublishedVersion(item.PublishedVersionID), now)
 	if err != nil {
 		return "", err
 	}
@@ -504,8 +536,8 @@ DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
 	return normalizedVersionID, nil
 }
 
-func (s *PostgresStore) CreateProjectVersion(projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (s *PostgresStore) CreateProjectVersion(ctx context.Context, projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
+	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -525,9 +557,17 @@ func (s *PostgresStore) CreateProjectVersion(projectID string, title string, sum
 	return newVersionID, nil
 }
 
-func (s *PostgresStore) SetProjectCurrentVersion(projectID, versionID, title, summary string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) SetProjectCurrentVersion(ctx context.Context, projectID, versionID, title, summary string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
+	title, err := validateTitle(title)
+	if err != nil {
+		return err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -550,8 +590,8 @@ func (s *PostgresStore) SetProjectCurrentVersion(projectID, versionID, title, su
 	return tx.Commit()
 }
 
-func (s *PostgresStore) PublishProjectCurrentVersion(projectID, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) PublishProjectCurrentVersion(ctx context.Context, projectID, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -598,8 +638,8 @@ WHERE id=$1
 	return tx.Commit()
 }
 
-func (s *PostgresStore) UnpublishProject(projectID, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) UnpublishProject(ctx context.Context, projectID, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -625,8 +665,8 @@ WHERE id=$1
 	return tx.Commit()
 }
 
-func (s *PostgresStore) ListProjectVersions(projectID string) ([]ProjectVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) ListProjectVersions(ctx context.Context, projectID string) ([]ProjectVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	item, err := s.getProjectItemByID(ctx, projectID)
 	if err != nil {
@@ -644,6 +684,8 @@ ORDER BY version_number DESC
 	defer rows.Close()
 
 	versions := make([]ProjectVersionDTO, 0)
+	tagIDs := make([]string, 0)
+	versionSnapshots := map[string]projectVersionSnapshot{}
 	for rows.Next() {
 		var version versionRow
 		if scanErr := rows.Scan(
@@ -657,19 +699,11 @@ ORDER BY version_number DESC
 			&version.CreatedAt,
 			&version.CreatedBy,
 		); scanErr != nil {
-			continue
+			return nil, scanErr
 		}
 		snapshot := decodeProjectSnapshot(version.BodyJSON)
-		tags := []TagDTO{}
-		if len(snapshot.TagIDs) > 0 {
-			if tagsByID, tagErr := s.getTagsByIDs(ctx, snapshot.TagIDs); tagErr == nil {
-				for _, tagID := range snapshot.TagIDs {
-					if tag, ok := tagsByID[tagID]; ok {
-						tags = append(tags, tag)
-					}
-				}
-			}
-		}
+		versionSnapshots[version.ID] = snapshot
+		tagIDs = append(tagIDs, snapshot.TagIDs...)
 		versions = append(versions, ProjectVersionDTO{
 			ID:                version.ID,
 			VersionNumber:     version.VersionNumber,
@@ -681,18 +715,35 @@ ORDER BY version_number DESC
 			PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
 			CoverImage:        cloneOptionalString(snapshot.CoverImage),
 			SortOrder:         snapshot.SortOrder,
-			Tags:              tags,
+			Tags:              []TagDTO{},
 			Links:             snapshot.Links,
 			ChangeDescription: cloneOptionalString(version.ChangeDescription),
 			CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 			CreatedBy:         deref(version.CreatedBy, ""),
 		})
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(tagIDs))
+	if err != nil {
+		return nil, err
+	}
+	for index := range versions {
+		snapshot := versionSnapshots[versions[index].ID]
+		tags := make([]TagDTO, 0, len(snapshot.TagIDs))
+		for _, tagID := range snapshot.TagIDs {
+			if tag, ok := tagsByID[tagID]; ok {
+				tags = append(tags, tag)
+			}
+		}
+		versions[index].Tags = tags
+	}
 	return versions, nil
 }
 
-func (s *PostgresStore) GetProjectVersionByID(versionID string) (ProjectVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	version, err := s.getVersionByID(ctx, versionID)
 	if err != nil {
@@ -702,20 +753,38 @@ func (s *PostgresStore) GetProjectVersionByID(versionID string) (ProjectVersionD
 	if err != nil {
 		return ProjectVersionDTO{}, err
 	}
-	versions, err := s.ListProjectVersions(item.ID)
+	snapshot := decodeProjectSnapshot(version.BodyJSON)
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(snapshot.TagIDs))
 	if err != nil {
 		return ProjectVersionDTO{}, err
 	}
-	for _, candidate := range versions {
-		if candidate.ID == version.ID {
-			return candidate, nil
+	tags := make([]TagDTO, 0, len(snapshot.TagIDs))
+	for _, tagID := range snapshot.TagIDs {
+		if tag, ok := tagsByID[tagID]; ok {
+			tags = append(tags, tag)
 		}
 	}
-	return ProjectVersionDTO{}, ErrNotFound()
+	return ProjectVersionDTO{
+		ID:                version.ID,
+		VersionNumber:     version.VersionNumber,
+		ProjectID:         item.ID,
+		Title:             version.Title,
+		Slug:              deref(item.Slug, ""),
+		Content:           snapshot.Content,
+		Summary:           deref(version.Summary, ""),
+		PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
+		CoverImage:        cloneOptionalString(snapshot.CoverImage),
+		SortOrder:         snapshot.SortOrder,
+		Tags:              tags,
+		Links:             snapshot.Links,
+		ChangeDescription: cloneOptionalString(version.ChangeDescription),
+		CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
+		CreatedBy:         deref(version.CreatedBy, ""),
+	}, nil
 }
 
-func (s *PostgresStore) GetPublishedProjectVersionByID(versionID string) (ProjectVersionDTO, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) GetPublishedProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	var itemID string
 	err := s.queryRow(ctx, `
@@ -729,11 +798,11 @@ WHERE type='project' AND status='published' AND published_version_id=$1
 		}
 		return ProjectVersionDTO{}, err
 	}
-	return s.GetProjectVersionByID(versionID)
+	return s.GetProjectVersionByID(ctx, versionID)
 }
 
-func (s *PostgresStore) RestoreProjectVersion(projectID string, versionNumber int, userID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (s *PostgresStore) RestoreProjectVersion(ctx context.Context, projectID string, versionNumber int, userID string) error {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -781,7 +850,10 @@ func (s *PostgresStore) hydrateProjects(ctx context.Context, items []contentItem
 	for _, item := range items {
 		contentIDs = append(contentIDs, item.ID)
 	}
-	tagMap, _ := s.getTagsByContentID(ctx, contentIDs)
+	tagMap, err := s.getTagsByContentID(ctx, contentIDs)
+	if err != nil {
+		return nil, err
+	}
 	projectContents := map[string]struct {
 		SortOrder int
 		Links     []ProjectLinkDTO
@@ -791,22 +863,55 @@ SELECT content_item_id, sort_order, links
 FROM {{project_contents}}
 WHERE content_item_id = ANY($1)
 `, contentIDs)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var contentID string
-			var sortOrder int
-			var linksJSON []byte
-			if scanErr := rows.Scan(&contentID, &sortOrder, &linksJSON); scanErr != nil {
-				continue
-			}
-			links := []ProjectLinkDTO{}
-			_ = jsonUnmarshalLinks(linksJSON, &links)
-			projectContents[contentID] = struct {
-				SortOrder int
-				Links     []ProjectLinkDTO
-			}{SortOrder: sortOrder, Links: normalizeProjectLinksForSnapshot(links, contentID)}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var contentID string
+		var sortOrder int
+		var linksJSON []byte
+		if scanErr := rows.Scan(&contentID, &sortOrder, &linksJSON); scanErr != nil {
+			return nil, scanErr
 		}
+		links := []ProjectLinkDTO{}
+		if err := jsonUnmarshalLinks(linksJSON, &links); err != nil {
+			return nil, err
+		}
+		projectContents[contentID] = struct {
+			SortOrder int
+			Links     []ProjectLinkDTO
+		}{SortOrder: sortOrder, Links: normalizeProjectLinksForSnapshot(links, contentID)}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	owner := s.authorDTO(ctx)
+	versionIDs := make([]string, 0, len(items))
+	for _, item := range items {
+		versionID := deref(item.CurrentVersionID, "")
+		if !includeDraft {
+			versionID = deref(item.PublishedVersionID, "")
+		}
+		if strings.TrimSpace(versionID) != "" {
+			versionIDs = append(versionIDs, versionID)
+		}
+	}
+	versionsByID, err := s.getVersionsByIDs(ctx, versionIDs)
+	if err != nil {
+		return nil, err
+	}
+	snapshotsByVersionID := make(map[string]projectVersionSnapshot, len(versionsByID))
+	snapshotTagIDs := make([]string, 0)
+	for versionID, version := range versionsByID {
+		snapshot := decodeProjectSnapshot(version.BodyJSON)
+		snapshotsByVersionID[versionID] = snapshot
+		snapshotTagIDs = append(snapshotTagIDs, snapshot.TagIDs...)
+	}
+	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(snapshotTagIDs))
+	if err != nil {
+		return nil, err
 	}
 
 	result := make([]ProjectDTO, 0, len(items))
@@ -818,27 +923,24 @@ WHERE content_item_id = ANY($1)
 		if strings.TrimSpace(versionID) == "" {
 			continue
 		}
-		version, versionErr := s.getVersionByID(ctx, versionID)
-		if versionErr != nil {
-			continue
+		version, ok := versionsByID[strings.TrimSpace(versionID)]
+		if !ok {
+			return nil, ErrNotFound()
 		}
-		snapshot := decodeProjectSnapshot(version.BodyJSON)
+		snapshot := snapshotsByVersionID[strings.TrimSpace(versionID)]
 		projectContent := projectContents[item.ID]
 		tags := []TagDTO{}
 		if includeDraft {
 			tags = tagMap[item.ID]
 		}
 		if len(snapshot.TagIDs) > 0 {
-			tagsByID, tagErr := s.getTagsByIDs(ctx, snapshot.TagIDs)
-			if tagErr == nil {
-				ordered := make([]TagDTO, 0, len(snapshot.TagIDs))
-				for _, tagID := range snapshot.TagIDs {
-					if tag, ok := tagsByID[tagID]; ok {
-						ordered = append(ordered, tag)
-					}
+			ordered := make([]TagDTO, 0, len(snapshot.TagIDs))
+			for _, tagID := range snapshot.TagIDs {
+				if tag, ok := tagsByID[tagID]; ok {
+					ordered = append(ordered, tag)
 				}
-				tags = ordered
 			}
+			tags = ordered
 		}
 		links := snapshot.Links
 		if includeDraft && len(links) == 0 {
@@ -883,13 +985,21 @@ WHERE content_item_id = ANY($1)
 			SortOrder:   sortOrder,
 			Tags:        tags,
 			Links:       normalizeProjectLinksForSnapshot(links, item.ID),
-			Owner:       s.authorDTO(),
+			Owner:       owner,
 		})
 	}
 	return result, nil
 }
 
 func (s *PostgresStore) createProjectVersionTx(ctx context.Context, tx bun.Tx, projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
+	title, err := validateTitle(title)
+	if err != nil {
+		return "", err
+	}
+	summary, err = validateSummary(summary)
+	if err != nil {
+		return "", err
+	}
 	item, err := s.getProjectItemByIDTx(ctx, tx, projectID)
 	if err != nil {
 		return "", err
@@ -933,7 +1043,7 @@ WHERE content_item_id=$1
 INSERT INTO {{content_versions}} (
   id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
 ) VALUES ($1,$2,$3,'draft','json',$4,$5,$6,$7,$8,$9)
-`, versionID, item.ID, nextVersionNumber, strings.TrimSpace(title), strings.TrimSpace(summary), bodyJSON, normalizeOptionalString(strPtr(actorID)), normalizeOptionalString(changeDescription), now)
+`, versionID, item.ID, nextVersionNumber, title, summary, bodyJSON, normalizeOptionalString(strPtr(actorID)), normalizeOptionalString(changeDescription), now)
 	if err != nil {
 		return "", err
 	}
@@ -941,7 +1051,7 @@ INSERT INTO {{content_versions}} (
 UPDATE {{content_items}}
 SET title=$2, summary=$3, current_version_id=$4, status=$5, updated_at=$6
 WHERE id=$1
-`, item.ID, strings.TrimSpace(title), strings.TrimSpace(summary), versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
+`, item.ID, title, summary, versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
 	if err != nil {
 		return "", err
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 
 	"github.com/hyunbridge/website/backend/internal/domain"
@@ -15,24 +16,25 @@ type AdminProfile struct {
 }
 
 type AdminAuthStore interface {
-	AuthenticateAdmin(email, password string) bool
-	GetAdminProfile() AdminProfile
+	AuthenticateAdmin(ctx context.Context, email, password string) bool
+	GetAdminProfile(ctx context.Context) AdminProfile
 }
 
 type AdminProfileStore interface {
-	GetAdminProfile() AdminProfile
-	UpdateAdminProfile(fullName *string, avatarURL *string) (AdminProfile, error)
-	UpdateAdminPassword(currentPassword, nextPassword string) error
+	GetAdminProfile(ctx context.Context) AdminProfile
+	UpdateAdminProfile(ctx context.Context, fullName *string, avatarURL *string) (AdminProfile, error)
+	UpdateAdminPassword(ctx context.Context, currentPassword, nextPassword string) error
 }
 
 type IdentityProfileStore interface {
-	GetOrCreateIdentityProfile(userID, email string) (AdminProfile, error)
-	UpsertIdentityProfile(userID, email string, fullName *string, avatarURL *string) (AdminProfile, error)
+	GetOrCreateIdentityProfile(ctx context.Context, userID, email string) (AdminProfile, error)
+	UpsertIdentityProfile(ctx context.Context, userID, email string, fullName *string, avatarURL *string) (AdminProfile, error)
 }
 
 type AssetAdminStore interface {
-	AddPostAsset(id, objectKey string) error
-	AddProjectAsset(id, objectKey string) error
+	AddPostAsset(ctx context.Context, id, objectKey string) error
+	AddProjectAsset(ctx context.Context, id, objectKey string) error
+	AssetKeyExists(ctx context.Context, objectKey string) (bool, error)
 }
 
 type PublishPointerState struct {
@@ -49,71 +51,71 @@ type PublishPointerSnapshot struct {
 }
 
 type PublishedContentStore interface {
-	GetPublishedHomeDocument() (HomeDocumentDTO, error)
-	ListPostDTOsFiltered(includeDraft bool, page int, pageSize int, tagID string) []PostDTO
-	GetPostDTOBySlug(slug string, includeDraft bool) (PostDTO, error)
-	GetPublishedPostVersionByID(versionID string) (PostVersionDTO, error)
-	ListTags() []TagDTO
-	ListProjectDTOs(includeDraft bool) []ProjectDTO
-	GetProjectDTOBySlug(slug string, includeDraft bool) (ProjectDTO, error)
-	GetPublishedProjectVersionByID(versionID string) (ProjectVersionDTO, error)
+	GetPublishedHomeDocument(ctx context.Context) (HomeDocumentDTO, error)
+	ListPostDTOsFiltered(ctx context.Context, includeDraft bool, page int, pageSize int, tagID string) ([]PostDTO, error)
+	GetPostDTOBySlug(ctx context.Context, slug string, includeDraft bool) (PostDTO, error)
+	GetPublishedPostVersionByID(ctx context.Context, versionID string) (PostVersionDTO, error)
+	ListTags(ctx context.Context) []TagDTO
+	ListProjectDTOs(ctx context.Context, includeDraft bool) ([]ProjectDTO, error)
+	GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (ProjectDTO, error)
+	GetPublishedProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error)
 }
 
 type HomeAdminStore interface {
 	GetHome() domain.HomePayload
-	GetHomeDocument() HomeDocumentDTO
-	GetHomeVersionByID(versionID string) (HomeVersionDTO, error)
-	GetPublishedHomeDocument() (HomeDocumentDTO, error)
-	SaveHomeDraft(userID string, data map[string]any, changeDescription string, forceNewVersion bool) (HomeDocumentDTO, error)
-	SaveHomeVersion(userID string, changeDescription string) (HomeDocumentDTO, error)
-	PublishHomeCurrentVersion(userID string) (HomeDocumentDTO, error)
-	ListHomeVersions() []HomeVersionDTO
-	RestoreHomeVersion(versionNumber int, userID string) (HomeDocumentDTO, error)
+	GetHomeDocument(ctx context.Context) HomeDocumentDTO
+	GetHomeVersionByID(ctx context.Context, versionID string) (HomeVersionDTO, error)
+	GetPublishedHomeDocument(ctx context.Context) (HomeDocumentDTO, error)
+	SaveHomeDraft(ctx context.Context, userID string, data map[string]any, changeDescription string, forceNewVersion bool) (HomeDocumentDTO, error)
+	SaveHomeVersion(ctx context.Context, userID string, changeDescription string) (HomeDocumentDTO, error)
+	PublishHomeCurrentVersion(ctx context.Context, userID string) (HomeDocumentDTO, error)
+	ListHomeVersions(ctx context.Context) []HomeVersionDTO
+	RestoreHomeVersion(ctx context.Context, versionNumber int, userID string) (HomeDocumentDTO, error)
 	CapturePublishedPointerSnapshot() PublishPointerSnapshot
 	RestorePublishedPointerSnapshot(snapshot PublishPointerSnapshot) error
 	SyncPublishedContentPointers() error
 }
 
 type EditorialAdminStore interface {
-	ListPostDTOs(includeDraft bool) []PostDTO
-	ListPostDTOsFiltered(includeDraft bool, page int, pageSize int, tagID string) []PostDTO
-	GetPostDTOByID(id string) (PostDTO, error)
-	GetPostDTOBySlug(slug string, includeDraft bool) (PostDTO, error)
-	CreatePost(authorID, title, slug, summary string) (persistedPost, error)
-	PatchPost(id string, patch PostPatch) (PostDTO, error)
-	DeletePostWithAssets(id string) ([]string, error)
-	GetPostVersionState(id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error)
-	UpdatePostVersion(versionID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error)
-	CreatePostVersion(postID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error)
-	SetPostCurrentVersion(postID, versionID, title, summary string) error
-	PublishPostCurrentVersion(postID, userID string) error
-	UnpublishPost(postID, userID string) error
-	ListPostVersions(postID string) ([]PostVersionDTO, error)
-	GetPostVersionByID(versionID string) (PostVersionDTO, error)
-	GetPublishedPostVersionByID(versionID string) (PostVersionDTO, error)
-	RestorePostVersion(postID string, versionNumber int, userID string) error
+	ListPostDTOs(ctx context.Context, includeDraft bool) ([]PostDTO, error)
+	ListPostDTOsFiltered(ctx context.Context, includeDraft bool, page int, pageSize int, tagID string) ([]PostDTO, error)
+	GetPostDTOByID(ctx context.Context, id string) (PostDTO, error)
+	GetPostDTOBySlug(ctx context.Context, slug string, includeDraft bool) (PostDTO, error)
+	CreatePost(ctx context.Context, authorID, title, slug, summary string) (persistedPost, error)
+	PatchPost(ctx context.Context, id string, patch PostPatch) (PostDTO, error)
+	DeletePostWithAssets(ctx context.Context, id string) ([]string, error)
+	GetPostVersionState(ctx context.Context, id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error)
+	UpdatePostVersion(ctx context.Context, versionID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error)
+	CreatePostVersion(ctx context.Context, postID string, title string, summary string, content string, actorID string, changeDescription *string) (string, error)
+	SetPostCurrentVersion(ctx context.Context, postID, versionID, title, summary string) error
+	PublishPostCurrentVersion(ctx context.Context, postID, userID string) error
+	UnpublishPost(ctx context.Context, postID, userID string) error
+	ListPostVersions(ctx context.Context, postID string) ([]PostVersionDTO, error)
+	GetPostVersionByID(ctx context.Context, versionID string) (PostVersionDTO, error)
+	GetPublishedPostVersionByID(ctx context.Context, versionID string) (PostVersionDTO, error)
+	RestorePostVersion(ctx context.Context, postID string, versionNumber int, userID string) error
 
-	ListProjectDTOs(includeDraft bool) []ProjectDTO
-	GetProjectDTOByID(id string) (ProjectDTO, error)
-	GetProjectDTOBySlug(slug string, includeDraft bool) (ProjectDTO, error)
-	CreateProject(ownerID, title, slug, summary string) (persistedProject, error)
-	PatchProject(id string, patch ProjectPatch) (ProjectDTO, error)
-	DeleteProjectWithAssets(id string) ([]string, error)
-	GetProjectVersionState(id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error)
-	UpdateProjectVersion(versionID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error)
-	CreateProjectVersion(projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error)
-	SetProjectCurrentVersion(projectID, versionID, title, summary string) error
-	PublishProjectCurrentVersion(projectID, userID string) error
-	UnpublishProject(projectID, userID string) error
-	ListProjectVersions(projectID string) ([]ProjectVersionDTO, error)
-	GetProjectVersionByID(versionID string) (ProjectVersionDTO, error)
-	GetPublishedProjectVersionByID(versionID string) (ProjectVersionDTO, error)
-	RestoreProjectVersion(projectID string, versionNumber int, userID string) error
+	ListProjectDTOs(ctx context.Context, includeDraft bool) ([]ProjectDTO, error)
+	GetProjectDTOByID(ctx context.Context, id string) (ProjectDTO, error)
+	GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (ProjectDTO, error)
+	CreateProject(ctx context.Context, ownerID, title, slug, summary string) (persistedProject, error)
+	PatchProject(ctx context.Context, id string, patch ProjectPatch) (ProjectDTO, error)
+	DeleteProjectWithAssets(ctx context.Context, id string) ([]string, error)
+	GetProjectVersionState(ctx context.Context, id string) (VersionStateItemDTO, VersionStateVersionDTO, *VersionStateVersionDTO, error)
+	UpdateProjectVersion(ctx context.Context, versionID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error)
+	CreateProjectVersion(ctx context.Context, projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error)
+	SetProjectCurrentVersion(ctx context.Context, projectID, versionID, title, summary string) error
+	PublishProjectCurrentVersion(ctx context.Context, projectID, userID string) error
+	UnpublishProject(ctx context.Context, projectID, userID string) error
+	ListProjectVersions(ctx context.Context, projectID string) ([]ProjectVersionDTO, error)
+	GetProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error)
+	GetPublishedProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error)
+	RestoreProjectVersion(ctx context.Context, projectID string, versionNumber int, userID string) error
 
-	ListTags() []TagDTO
-	CreateTag(name, slug string) (persistedTag, error)
-	UpdateTag(id, name, slug string) (persistedTag, error)
-	DeleteTag(id string) error
+	ListTags(ctx context.Context) []TagDTO
+	CreateTag(ctx context.Context, name, slug string) (persistedTag, error)
+	UpdateTag(ctx context.Context, id, name, slug string) (persistedTag, error)
+	DeleteTag(ctx context.Context, id string) error
 }
 
 type PublishStateStore interface {
