@@ -1,9 +1,11 @@
+// Package publiccontent serves published content to public API consumers
+// with support for live queries and time-travel snapshot queries against
+// previously published states.
 package publiccontent
 
 import (
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"sync"
 
@@ -56,7 +58,7 @@ func unavailableHomeDocument() store.HomeDocumentDTO {
 
 func NewService(current store.PublishedContentStore, snapshot snapshotStore, live liveStateStore) *Service {
 	if current == nil {
-		return nil
+		panic("publiccontent.NewService: current store is required")
 	}
 	return &Service{
 		current:  current,
@@ -71,7 +73,7 @@ func (s *Service) ListPosts(ctx context.Context, at string, page int, pageSize i
 		return nil, err
 	}
 	if snapshot == nil {
-		return s.current.ListPostDTOsFiltered(false, page, pageSize, tagID), nil
+		return s.current.ListPostDTOsFiltered(ctx, false, page, pageSize, tagID)
 	}
 	return paginatePostDTOs(filterPosts(snapshot.Posts, tagID), page, pageSize), nil
 }
@@ -82,7 +84,7 @@ func (s *Service) GetPostBySlug(ctx context.Context, slug string, at string) (st
 		return store.PostDTO{}, err
 	}
 	if snapshot == nil {
-		return s.current.GetPostDTOBySlug(slug, false)
+		return s.current.GetPostDTOBySlug(ctx, slug, false)
 	}
 	for _, post := range snapshot.Posts {
 		if post.Slug == slug {
@@ -98,7 +100,15 @@ func (s *Service) ListTags(ctx context.Context, at string) ([]store.TagDTO, erro
 		return nil, err
 	}
 	if snapshot == nil {
-		return s.current.ListTags(), nil
+		posts, err := s.current.ListPostDTOsFiltered(ctx, false, 0, 0, "")
+		if err != nil {
+			return nil, err
+		}
+		projects, err := s.current.ListProjectDTOs(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		return collectTags(posts, projects), nil
 	}
 	return cloneTags(snapshot.Tags), nil
 }
@@ -109,7 +119,7 @@ func (s *Service) ListProjects(ctx context.Context, at string) ([]store.ProjectD
 		return nil, err
 	}
 	if snapshot == nil {
-		return s.current.ListProjectDTOs(false), nil
+		return s.current.ListProjectDTOs(ctx, false)
 	}
 	return append([]store.ProjectDTO{}, snapshot.Projects...), nil
 }
@@ -120,7 +130,7 @@ func (s *Service) GetProjectBySlug(ctx context.Context, slug string, at string) 
 		return store.ProjectDTO{}, err
 	}
 	if snapshot == nil {
-		return s.current.GetProjectDTOBySlug(slug, false)
+		return s.current.GetProjectDTOBySlug(ctx, slug, false)
 	}
 	for _, project := range snapshot.Projects {
 		if project.Slug == slug {
@@ -139,7 +149,7 @@ func (s *Service) GetHome(ctx context.Context, at string) (store.HomeDocumentDTO
 		return store.HomeDocumentDTO{}, err
 	}
 	if snapshot == nil || snapshot.Home == nil {
-		document, currentErr := s.current.GetPublishedHomeDocument()
+		document, currentErr := s.current.GetPublishedHomeDocument(ctx)
 		if currentErr == nil {
 			return document, nil
 		}
@@ -151,12 +161,12 @@ func (s *Service) GetHome(ctx context.Context, at string) (store.HomeDocumentDTO
 	return *cloneHomeDocument(snapshot.Home), nil
 }
 
-func (s *Service) GetPublishedPostVersionByID(versionID string) (store.PostVersionDTO, error) {
-	return s.current.GetPublishedPostVersionByID(versionID)
+func (s *Service) GetPublishedPostVersionByID(ctx context.Context, versionID string) (store.PostVersionDTO, error) {
+	return s.current.GetPublishedPostVersionByID(ctx, versionID)
 }
 
-func (s *Service) GetPublishedProjectVersionByID(versionID string) (store.ProjectVersionDTO, error) {
-	return s.current.GetPublishedProjectVersionByID(versionID)
+func (s *Service) GetPublishedProjectVersionByID(ctx context.Context, versionID string) (store.ProjectVersionDTO, error) {
+	return s.current.GetPublishedProjectVersionByID(ctx, versionID)
 }
 
 func (s *Service) ResolveCurrentCommit(ctx context.Context) (string, error) {
@@ -176,11 +186,17 @@ func (s *Service) GetCurrentSiteSnapshot(ctx context.Context) (*SiteSnapshot, er
 		return snapshot, nil
 	}
 
-	posts := s.current.ListPostDTOsFiltered(false, 0, 0, "")
-	projects := s.current.ListProjectDTOs(false)
+	posts, err := s.current.ListPostDTOsFiltered(ctx, false, 0, 0, "")
+	if err != nil {
+		return nil, err
+	}
+	projects, err := s.current.ListProjectDTOs(ctx, false)
+	if err != nil {
+		return nil, err
+	}
 
 	var home *store.HomeDocumentDTO
-	document, err := s.current.GetPublishedHomeDocument()
+	document, err := s.current.GetPublishedHomeDocument(ctx)
 	if err == nil {
 		home = &document
 	} else if !errors.Is(err, store.ErrNotFound()) {
@@ -299,12 +315,15 @@ func filterPosts(posts []store.PostDTO, tagID string) []store.PostDTO {
 	if tagID == "" {
 		return append([]store.PostDTO{}, posts...)
 	}
+	allowedTags := make(map[string]struct{}, 1)
+	allowedTags[tagID] = struct{}{}
 	items := make([]store.PostDTO, 0, len(posts))
 	for _, post := range posts {
-		if slices.ContainsFunc(post.Tags, func(tag store.TagDTO) bool {
-			return tag.ID == tagID
-		}) {
-			items = append(items, post)
+		for _, tag := range post.Tags {
+			if _, ok := allowedTags[tag.ID]; ok {
+				items = append(items, post)
+				break
+			}
 		}
 	}
 	return items

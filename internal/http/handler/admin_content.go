@@ -15,6 +15,8 @@ type AdminContentHandler struct {
 	store store.EditorialAdminStore
 }
 
+const maxListPageSize = 100
+
 func NewAdminContentHandler(appStore store.EditorialAdminStore) AdminContentHandler {
 	return AdminContentHandler{store: appStore}
 }
@@ -32,11 +34,15 @@ func (h AdminContentHandler) ListPosts(c echo.Context) error {
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	pageSize, _ := strconv.Atoi(c.QueryParam("pageSize"))
 	tagID := c.QueryParam("tagId")
-	return c.JSON(http.StatusOK, h.store.ListPostDTOsFiltered(includeDraft, page, pageSize, tagID))
+	posts, err := h.store.ListPostDTOsFiltered(c.Request().Context(), includeDraft, normalizePage(page), normalizePageSize(pageSize), tagID)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_posts"})
+	}
+	return c.JSON(http.StatusOK, posts)
 }
 
 func (h AdminContentHandler) GetPostByID(c echo.Context) error {
-	post, err := h.store.GetPostDTOByID(c.Param("id"))
+	post, err := h.store.GetPostDTOByID(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
@@ -56,11 +62,14 @@ func (h AdminContentHandler) CreatePost(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	post, err := h.store.CreatePost(actorID, req.Title, req.Slug, req.Summary)
+	post, err := h.store.CreatePost(c.Request().Context(), actorID, req.Title, req.Slug, req.Summary)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_create_post"})
 	}
-	dto, _ := h.store.GetPostDTOByID(post.ID)
+	dto, _ := h.store.GetPostDTOByID(c.Request().Context(), post.ID)
 	return c.JSON(http.StatusCreated, dto)
 }
 
@@ -69,8 +78,11 @@ func (h AdminContentHandler) PatchPost(c echo.Context) error {
 	if err := c.Bind(&patch); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	post, err := h.store.PatchPost(c.Param("id"), patch)
+	post, err := h.store.PatchPost(c.Request().Context(), c.Param("id"), patch)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
 	return c.JSON(http.StatusOK, post)
@@ -78,11 +90,15 @@ func (h AdminContentHandler) PatchPost(c echo.Context) error {
 
 func (h AdminContentHandler) ListProjects(c echo.Context) error {
 	includeDraft := c.QueryParam("includeDraft") == "true"
-	return c.JSON(http.StatusOK, h.store.ListProjectDTOs(includeDraft))
+	projects, err := h.store.ListProjectDTOs(c.Request().Context(), includeDraft)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_projects"})
+	}
+	return c.JSON(http.StatusOK, projects)
 }
 
 func (h AdminContentHandler) GetProjectByID(c echo.Context) error {
-	project, err := h.store.GetProjectDTOByID(c.Param("id"))
+	project, err := h.store.GetProjectDTOByID(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
@@ -102,11 +118,14 @@ func (h AdminContentHandler) CreateProject(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	project, err := h.store.CreateProject(actorID, req.Title, req.Slug, req.Summary)
+	project, err := h.store.CreateProject(c.Request().Context(), actorID, req.Title, req.Slug, req.Summary)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_create_project"})
 	}
-	dto, _ := h.store.GetProjectDTOByID(project.ID)
+	dto, _ := h.store.GetProjectDTOByID(c.Request().Context(), project.ID)
 	return c.JSON(http.StatusCreated, dto)
 }
 
@@ -115,15 +134,18 @@ func (h AdminContentHandler) PatchProject(c echo.Context) error {
 	if err := c.Bind(&patch); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	project, err := h.store.PatchProject(c.Param("id"), patch)
+	project, err := h.store.PatchProject(c.Request().Context(), c.Param("id"), patch)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
 	return c.JSON(http.StatusOK, project)
 }
 
 func (h AdminContentHandler) DeletePost(c echo.Context) error {
-	assetKeys, err := h.store.DeletePostWithAssets(c.Param("id"))
+	assetKeys, err := h.store.DeletePostWithAssets(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
@@ -131,7 +153,7 @@ func (h AdminContentHandler) DeletePost(c echo.Context) error {
 }
 
 func (h AdminContentHandler) GetPostVersionState(c echo.Context) error {
-	item, currentVersion, latestVersion, err := h.store.GetPostVersionState(c.Param("id"))
+	item, currentVersion, latestVersion, err := h.store.GetPostVersionState(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
@@ -156,8 +178,11 @@ func (h AdminContentHandler) UpdatePostVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	versionID, err := h.store.UpdatePostVersion(c.Param("versionId"), req.Title, req.Summary, req.Content, actorID, req.ChangeDescription)
+	versionID, err := h.store.UpdatePostVersion(c.Request().Context(), c.Param("versionId"), req.Title, req.Summary, req.Content, actorID, req.ChangeDescription)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		if errors.Is(err, store.ErrImmutablePublishedVersion()) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "post_published_version_immutable"})
 		}
@@ -181,8 +206,11 @@ func (h AdminContentHandler) CreatePostVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	versionID, err := h.store.CreatePostVersion(req.PostID, req.Title, req.Summary, req.Content, actorID, req.ChangeDescription)
+	versionID, err := h.store.CreatePostVersion(c.Request().Context(), req.PostID, req.Title, req.Summary, req.Content, actorID, req.ChangeDescription)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
 	return c.JSON(http.StatusCreated, map[string]string{"id": versionID})
@@ -197,14 +225,17 @@ func (h AdminContentHandler) SetPostCurrentVersion(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	if err := h.store.SetPostCurrentVersion(c.Param("id"), req.VersionID, req.Title, req.Summary); err != nil {
+	if err := h.store.SetPostCurrentVersion(c.Request().Context(), c.Param("id"), req.VersionID, req.Title, req.Summary); err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h AdminContentHandler) ListPostVersions(c echo.Context) error {
-	versions, err := h.store.ListPostVersions(c.Param("id"))
+	versions, err := h.store.ListPostVersions(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
@@ -212,7 +243,7 @@ func (h AdminContentHandler) ListPostVersions(c echo.Context) error {
 }
 
 func (h AdminContentHandler) GetPostVersion(c echo.Context) error {
-	version, err := h.store.GetPostVersionByID(c.Param("versionId"))
+	version, err := h.store.GetPostVersionByID(c.Request().Context(), c.Param("versionId"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_version_not_found"})
 	}
@@ -230,7 +261,7 @@ func (h AdminContentHandler) RestorePostVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.RestorePostVersion(c.Param("id"), req.VersionNumber, actorID); err != nil {
+	if err := h.store.RestorePostVersion(c.Request().Context(), c.Param("id"), req.VersionNumber, actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_version_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
@@ -241,7 +272,7 @@ func (h AdminContentHandler) PublishPostCurrentVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.PublishPostCurrentVersion(c.Param("id"), actorID); err != nil {
+	if err := h.store.PublishPostCurrentVersion(c.Request().Context(), c.Param("id"), actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_current_version_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
@@ -252,14 +283,14 @@ func (h AdminContentHandler) UnpublishPost(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.UnpublishPost(c.Param("id"), actorID); err != nil {
+	if err := h.store.UnpublishPost(c.Request().Context(), c.Param("id"), actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h AdminContentHandler) DeleteProject(c echo.Context) error {
-	assetKeys, err := h.store.DeleteProjectWithAssets(c.Param("id"))
+	assetKeys, err := h.store.DeleteProjectWithAssets(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
@@ -267,7 +298,7 @@ func (h AdminContentHandler) DeleteProject(c echo.Context) error {
 }
 
 func (h AdminContentHandler) GetProjectVersionState(c echo.Context) error {
-	item, currentVersion, latestVersion, err := h.store.GetProjectVersionState(c.Param("id"))
+	item, currentVersion, latestVersion, err := h.store.GetProjectVersionState(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
@@ -293,8 +324,11 @@ func (h AdminContentHandler) UpdateProjectVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	versionID, err := h.store.UpdateProjectVersion(c.Param("versionId"), req.Title, req.Summary, req.Content, req.Links, actorID, req.ChangeDescription)
+	versionID, err := h.store.UpdateProjectVersion(c.Request().Context(), c.Param("versionId"), req.Title, req.Summary, req.Content, req.Links, actorID, req.ChangeDescription)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		if errors.Is(err, store.ErrImmutablePublishedVersion()) {
 			return c.JSON(http.StatusConflict, map[string]string{"error": "project_published_version_immutable"})
 		}
@@ -319,8 +353,11 @@ func (h AdminContentHandler) CreateProjectVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	versionID, err := h.store.CreateProjectVersion(req.ProjectID, req.Title, req.Summary, req.Content, req.Links, actorID, req.ChangeDescription)
+	versionID, err := h.store.CreateProjectVersion(c.Request().Context(), req.ProjectID, req.Title, req.Summary, req.Content, req.Links, actorID, req.ChangeDescription)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
 	return c.JSON(http.StatusCreated, map[string]string{"id": versionID})
@@ -335,14 +372,17 @@ func (h AdminContentHandler) SetProjectCurrentVersion(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	if err := h.store.SetProjectCurrentVersion(c.Param("id"), req.VersionID, req.Title, req.Summary); err != nil {
+	if err := h.store.SetProjectCurrentVersion(c.Request().Context(), c.Param("id"), req.VersionID, req.Title, req.Summary); err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h AdminContentHandler) ListProjectVersions(c echo.Context) error {
-	versions, err := h.store.ListProjectVersions(c.Param("id"))
+	versions, err := h.store.ListProjectVersions(c.Request().Context(), c.Param("id"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
@@ -350,7 +390,7 @@ func (h AdminContentHandler) ListProjectVersions(c echo.Context) error {
 }
 
 func (h AdminContentHandler) GetProjectVersion(c echo.Context) error {
-	version, err := h.store.GetProjectVersionByID(c.Param("versionId"))
+	version, err := h.store.GetProjectVersionByID(c.Request().Context(), c.Param("versionId"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_version_not_found"})
 	}
@@ -368,7 +408,7 @@ func (h AdminContentHandler) RestoreProjectVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.RestoreProjectVersion(c.Param("id"), req.VersionNumber, actorID); err != nil {
+	if err := h.store.RestoreProjectVersion(c.Request().Context(), c.Param("id"), req.VersionNumber, actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_version_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
@@ -379,7 +419,7 @@ func (h AdminContentHandler) PublishProjectCurrentVersion(c echo.Context) error 
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.PublishProjectCurrentVersion(c.Param("id"), actorID); err != nil {
+	if err := h.store.PublishProjectCurrentVersion(c.Request().Context(), c.Param("id"), actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_current_version_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
@@ -390,23 +430,29 @@ func (h AdminContentHandler) UnpublishProject(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	if err := h.store.UnpublishProject(c.Param("id"), actorID); err != nil {
+	if err := h.store.UnpublishProject(c.Request().Context(), c.Param("id"), actorID); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h AdminContentHandler) GetCounts(c echo.Context) error {
-	postCount := len(h.store.ListPostDTOs(true))
-	projectCount := len(h.store.ListProjectDTOs(true))
+	posts, err := h.store.ListPostDTOs(c.Request().Context(), true)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_posts"})
+	}
+	projects, err := h.store.ListProjectDTOs(c.Request().Context(), true)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_projects"})
+	}
 	return c.JSON(http.StatusOK, map[string]int{
-		"postCount":    postCount,
-		"projectCount": projectCount,
+		"postCount":    len(posts),
+		"projectCount": len(projects),
 	})
 }
 
 func (h AdminContentHandler) ListTags(c echo.Context) error {
-	return c.JSON(http.StatusOK, h.store.ListTags())
+	return c.JSON(http.StatusOK, h.store.ListTags(c.Request().Context()))
 }
 
 func (h AdminContentHandler) CreateTag(c echo.Context) error {
@@ -417,8 +463,11 @@ func (h AdminContentHandler) CreateTag(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Slug) == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	tag, err := h.store.CreateTag(req.Name, req.Slug)
+	tag, err := h.store.CreateTag(c.Request().Context(), req.Name, req.Slug)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_create_tag"})
 	}
 	return c.JSON(http.StatusCreated, store.TagDTO{ID: tag.ID, Name: tag.Name, Slug: tag.Slug})
@@ -432,16 +481,36 @@ func (h AdminContentHandler) UpdateTag(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Slug) == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	tag, err := h.store.UpdateTag(c.Param("id"), req.Name, req.Slug)
+	tag, err := h.store.UpdateTag(c.Request().Context(), c.Param("id"), req.Name, req.Slug)
 	if err != nil {
+		if store.IsInvalidInput(err) {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "tag_not_found"})
 	}
 	return c.JSON(http.StatusOK, store.TagDTO{ID: tag.ID, Name: tag.Name, Slug: tag.Slug})
 }
 
 func (h AdminContentHandler) DeleteTag(c echo.Context) error {
-	if err := h.store.DeleteTag(c.Param("id")); err != nil {
+	if err := h.store.DeleteTag(c.Request().Context(), c.Param("id")); err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "tag_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
+}
+
+func normalizePage(page int) int {
+	if page < 0 {
+		return 0
+	}
+	return page
+}
+
+func normalizePageSize(pageSize int) int {
+	if pageSize < 0 {
+		return 0
+	}
+	if pageSize > maxListPageSize {
+		return maxListPageSize
+	}
+	return pageSize
 }

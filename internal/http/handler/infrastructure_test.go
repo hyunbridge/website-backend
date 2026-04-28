@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,22 @@ import (
 	custommiddleware "github.com/hyunbridge/website/backend/internal/http/middleware"
 	"github.com/labstack/echo/v4"
 )
+
+type fakeAssetAdminStore struct {
+	keys map[string]bool
+}
+
+func (s fakeAssetAdminStore) AddPostAsset(ctx context.Context, id, objectKey string) error {
+	return nil
+}
+
+func (s fakeAssetAdminStore) AddProjectAsset(ctx context.Context, id, objectKey string) error {
+	return nil
+}
+
+func (s fakeAssetAdminStore) AssetKeyExists(ctx context.Context, objectKey string) (bool, error) {
+	return s.keys[objectKey], nil
+}
 
 func TestResolveAssetUploadContentType(t *testing.T) {
 	tests := []struct {
@@ -91,22 +108,57 @@ func TestBuildAssetObjectKey(t *testing.T) {
 	}
 }
 
-func TestTokenFromAuthorizationOrQuery(t *testing.T) {
+func TestFilterAllowedDeleteKeysRequiresKnownAssetOrActorAvatar(t *testing.T) {
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.Set("admin_actor", custommiddleware.AdminActor{UserID: "admin-1"})
+	h := InfrastructureHandler{
+		assets: fakeAssetAdminStore{keys: map[string]bool{
+			"assets/post-1/known.webp": true,
+		}},
+	}
+
+	keys, err := h.filterAllowedDeleteKeys(c, []string{
+		"assets/post-1/known.webp",
+		"assets/post-1/unknown.webp",
+		"avatars/admin-1/me.png",
+		"avatars/other-user/avatar.png",
+		"misc/file.png",
+		"/assets/post-1/known.webp",
+	})
+	if err != nil {
+		t.Fatalf("filterAllowedDeleteKeys() error = %v", err)
+	}
+
+	want := []string{"assets/post-1/known.webp", "avatars/admin-1/me.png"}
+	if len(keys) != len(want) {
+		t.Fatalf("filterAllowedDeleteKeys() = %#v, want %#v", keys, want)
+	}
+	for index := range want {
+		if keys[index] != want[index] {
+			t.Fatalf("filterAllowedDeleteKeys() = %#v, want %#v", keys, want)
+		}
+	}
+}
+
+func TestTokenFromAuthorization(t *testing.T) {
 	e := echo.New()
 	req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
 	req.Header.Set(echo.HeaderAuthorization, "Bearer header-token")
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	if got := tokenFromAuthorizationOrQuery(c, "token"); got != "header-token" {
-		t.Fatalf("tokenFromAuthorizationOrQuery() = %q, want %q", got, "header-token")
+	if got := tokenFromAuthorization(c); got != "header-token" {
+		t.Fatalf("tokenFromAuthorization() = %q, want %q", got, "header-token")
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
 	rec = httptest.NewRecorder()
 	c = e.NewContext(req, rec)
-	if got := tokenFromAuthorizationOrQuery(c, "token"); got != "query-token" {
-		t.Fatalf("tokenFromAuthorizationOrQuery() = %q, want %q", got, "query-token")
+	if got := tokenFromAuthorization(c); got != "" {
+		t.Fatalf("tokenFromAuthorization() = %q, want empty token from query string", got)
 	}
 }
 
@@ -153,7 +205,7 @@ func TestTurnstileBypassInDevelopment(t *testing.T) {
 	if !shouldBypassTurnstile(cfg) {
 		t.Fatalf("shouldBypassTurnstile() = false, want true")
 	}
-	if err := verifyTurnstile(cfg, ""); err != nil {
+	if err := verifyTurnstile(cfg, "", ""); err != nil {
 		t.Fatalf("verifyTurnstile() error = %v, want nil", err)
 	}
 }

@@ -141,6 +141,7 @@ func cloneHomeDocument(document *store.HomeDocumentDTO) *store.HomeDocumentDTO {
 	copyDocument.PublishedAt = cloneOptionalString(document.PublishedAt)
 	copyDocument.CurrentVersionID = cloneOptionalString(document.CurrentVersionID)
 	copyDocument.PublishedVersionID = cloneOptionalString(document.PublishedVersionID)
+	copyDocument.Data = cloneMapAny(document.Data)
 	if len(document.Notices) > 0 {
 		copyDocument.Notices = make([]map[string]string, 0, len(document.Notices))
 		for _, notice := range document.Notices {
@@ -158,6 +159,38 @@ func cloneHomeDocument(document *store.HomeDocumentDTO) *store.HomeDocumentDTO {
 		copyDocument.Notices = []map[string]string{}
 	}
 	return &copyDocument
+}
+
+func cloneMapAny(values map[string]any) map[string]any {
+	if values == nil {
+		return nil
+	}
+	cloned := make(map[string]any, len(values))
+	for key, value := range values {
+		cloned[key] = cloneAny(value)
+	}
+	return cloned
+}
+
+func cloneAny(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneMapAny(typed)
+	case []any:
+		cloned := make([]any, len(typed))
+		for index, item := range typed {
+			cloned[index] = cloneAny(item)
+		}
+		return cloned
+	case []map[string]any:
+		cloned := make([]map[string]any, len(typed))
+		for index, item := range typed {
+			cloned[index] = cloneMapAny(item)
+		}
+		return cloned
+	default:
+		return typed
+	}
 }
 
 func cloneOptionalString(value *string) *string {

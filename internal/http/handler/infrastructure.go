@@ -1,10 +1,8 @@
 package handler
 
 import (
-	"encoding/json"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -64,15 +62,21 @@ func (h InfrastructureHandler) CreatePresignedUpload(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 
-	url, err := h.storage.PresignPutObject(objectKey, contentType, time.Hour)
+	upload, err := h.storage.PresignPostObject(c.Request().Context(), objectKey, contentType, h.cfg.AssetMaxUploadBytes, time.Hour)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_presign_upload"})
 	}
 
-	return c.JSON(http.StatusOK, map[string]string{
-		"url":     url,
-		"fileUrl": h.storage.PublicURL(objectKey),
-		"key":     objectKey,
+	return c.JSON(http.StatusOK, map[string]any{
+		"url":          upload.URL,
+		"method":       http.MethodPost,
+		"fields":       upload.Fields,
+		"maxBytes":     h.cfg.AssetMaxUploadBytes,
+		"contentType":  contentType,
+		"fileUrl":      h.storage.PublicURL(objectKey),
+		"key":          objectKey,
+		"objectKey":    objectKey,
+		"uploadMethod": http.MethodPost,
 	})
 }
 
@@ -93,20 +97,32 @@ func (h InfrastructureHandler) CompleteAssetUpload(c echo.Context) error {
 	if !strings.HasPrefix(objectKey, expectedPrefix) {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_object_key"})
 	}
+	metadata, err := h.storage.HeadObject(c.Request().Context(), objectKey)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "asset_not_found"})
+	}
+	if metadata.ContentLength <= 0 || metadata.ContentLength > h.cfg.AssetMaxUploadBytes {
+		_ = h.storage.DeleteObjects(c.Request().Context(), []string{objectKey})
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "asset_size_not_allowed"})
+	}
+	if err := validateCompletedAssetContentType(metadata.ContentType, objectKey); err != nil {
+		_ = h.storage.DeleteObjects(c.Request().Context(), []string{objectKey})
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "asset_content_type_not_allowed"})
+	}
 
 	switch strings.TrimSpace(req.ResourceType) {
 	case "post":
 		if strings.TrimSpace(req.ResourceID) == "" || h.assets == nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		}
-		if err := h.assets.AddPostAsset(req.ResourceID, objectKey); err != nil {
+		if err := h.assets.AddPostAsset(c.Request().Context(), req.ResourceID, objectKey); err != nil {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "post_not_found"})
 		}
 	case "project":
 		if strings.TrimSpace(req.ResourceID) == "" || h.assets == nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		}
-		if err := h.assets.AddProjectAsset(req.ResourceID, objectKey); err != nil {
+		if err := h.assets.AddProjectAsset(c.Request().Context(), req.ResourceID, objectKey); err != nil {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "project_not_found"})
 		}
 	case "avatar":
@@ -125,11 +141,14 @@ func (h InfrastructureHandler) DeleteObjects(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || len(req.Keys) == 0 || len(req.Keys) > maxAssetDeleteKeys {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	safeKeys := filterAllowedDeleteKeys(req.Keys)
+	safeKeys, err := h.filterAllowedDeleteKeys(c, req.Keys)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_validate_keys"})
+	}
 	if len(safeKeys) == 0 {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_keys"})
 	}
-	if err := h.storage.DeleteObjects(safeKeys); err != nil {
+	if err := h.storage.DeleteObjects(c.Request().Context(), safeKeys); err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_delete_objects"})
 	}
 
@@ -143,7 +162,7 @@ func (h InfrastructureHandler) VerifyProtectedEmail(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || req.Token == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	if err := verifyTurnstile(h.cfg, req.Token); err != nil {
+	if err := verifyTurnstile(h.cfg, req.Token, c.RealIP()); err != nil {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "captcha_verification_failed"})
 	}
 	token, err := h.issueProtectedEmailToken()
@@ -161,7 +180,7 @@ func (h InfrastructureHandler) CheckProtectedEmail(c echo.Context) error {
 	if h.cfg.ProtectedEmailTokenSecret == "" {
 		return c.JSON(http.StatusOK, map[string]any{"success": false, "verified": false})
 	}
-	token := tokenFromAuthorizationOrQuery(c, "token")
+	token := tokenFromAuthorization(c)
 	if token == "" {
 		return c.JSON(http.StatusBadRequest, map[string]any{"success": false})
 	}
@@ -248,86 +267,16 @@ func (h InfrastructureHandler) loadCVPayload(request *http.Request) (map[string]
 	}, nil
 }
 
-func getCVLastModified(recordMap any) string {
-	root, ok := recordMap.(map[string]any)
-	if !ok {
-		return ""
-	}
-	block, ok := root["block"].(map[string]any)
-	if !ok || len(block) == 0 {
-		return ""
-	}
-	for _, value := range block {
-		entry, ok := value.(map[string]any)
-		if !ok {
-			continue
-		}
-		rawValue, ok := entry["value"].(map[string]any)
-		if !ok {
-			continue
-		}
-		if lastEdited := rawValue["last_edited_time"]; lastEdited != nil {
-			return strings.TrimSpace(stringifyJSONValue(lastEdited))
-		}
-		break
-	}
-	return ""
-}
-
-func stringifyJSONValue(value any) string {
-	switch typed := value.(type) {
-	case string:
-		return typed
-	case json.Number:
-		return typed.String()
-	case float64:
-		return strconv.FormatInt(int64(typed), 10)
-	case int:
-		return strconv.Itoa(typed)
-	case int64:
-		return strconv.FormatInt(typed, 10)
-	case nil:
-		return ""
-	default:
-		bytes, err := json.Marshal(typed)
-		if err != nil {
-			return ""
-		}
-		return strings.Trim(string(bytes), "\"")
-	}
-}
-
 func buildAssetObjectKey(c echo.Context, resourceType string, resourceID string, extension string) (string, error) {
-	resourceType = strings.TrimSpace(resourceType)
 	extension = strings.ToLower(strings.TrimSpace(extension))
 	if extension == "" || !strings.HasPrefix(extension, ".") {
 		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_file_extension")
 	}
-	objectID := internalid.NewPersistentID()
-
-	switch resourceType {
-	case "post", "project":
-		normalizedResourceID, err := normalizeResourceID(resourceID)
-		if err != nil {
-			return "", err
-		}
-		return "assets/" + normalizedResourceID + "/" + objectID + extension, nil
-	case "avatar":
-		if actor, ok := custommiddleware.AdminActorFromContext(c); ok && strings.TrimSpace(actor.UserID) != "" {
-			normalizedActorID, err := normalizeResourceID(actor.UserID)
-			if err != nil {
-				return "", err
-			}
-			return "avatars/" + normalizedActorID + "/" + objectID + extension, nil
-		}
-		normalizedResourceID, err := normalizeResourceID(resourceID)
-		if err != nil {
-			return "", err
-		}
-		return "avatars/" + normalizedResourceID + "/" + objectID + extension, nil
-	default:
-		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_resource_type")
+	prefix, err := expectedAssetObjectKeyPrefix(c, resourceType, resourceID)
+	if err != nil {
+		return "", err
 	}
+	return prefix + internalid.NewPersistentID() + extension, nil
 }
 
 func resolveAssetUploadContentType(contentType string, filename string) (string, string, error) {
@@ -360,7 +309,7 @@ func normalizeContentType(value string) string {
 	return normalized
 }
 
-func tokenFromAuthorizationOrQuery(c echo.Context, queryParam string) string {
+func tokenFromAuthorization(c echo.Context) string {
 	authHeader := strings.TrimSpace(c.Request().Header.Get(echo.HeaderAuthorization))
 	if len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
 		token := strings.TrimSpace(authHeader[7:])
@@ -369,7 +318,7 @@ func tokenFromAuthorizationOrQuery(c echo.Context, queryParam string) string {
 		}
 	}
 
-	return strings.TrimSpace(c.QueryParam(queryParam))
+	return ""
 }
 
 func normalizeObjectKey(value string) string {
@@ -419,15 +368,37 @@ func expectedAssetObjectKeyPrefix(c echo.Context, resourceType string, resourceI
 	}
 }
 
-func filterAllowedDeleteKeys(keys []string) []string {
+func (h InfrastructureHandler) filterAllowedDeleteKeys(c echo.Context, keys []string) ([]string, error) {
 	result := make([]string, 0, len(keys))
 	seen := make(map[string]struct{}, len(keys))
+	actorAvatarPrefix := ""
+	if actor, ok := custommiddleware.AdminActorFromContext(c); ok && strings.TrimSpace(actor.UserID) != "" {
+		normalizedActorID, err := normalizeResourceID(actor.UserID)
+		if err == nil {
+			actorAvatarPrefix = "avatars/" + normalizedActorID + "/"
+		}
+	}
 	for _, key := range keys {
 		normalized := normalizeObjectKey(key)
 		if normalized == "" {
 			continue
 		}
-		if !strings.HasPrefix(normalized, "assets/") && !strings.HasPrefix(normalized, "avatars/") {
+		if strings.HasPrefix(normalized, "assets/") {
+			if h.assets == nil {
+				continue
+			}
+			exists, err := h.assets.AssetKeyExists(c.Request().Context(), normalized)
+			if err != nil {
+				return nil, err
+			}
+			if !exists {
+				continue
+			}
+		} else if strings.HasPrefix(normalized, "avatars/") {
+			if actorAvatarPrefix == "" || !strings.HasPrefix(normalized, actorAvatarPrefix) {
+				continue
+			}
+		} else {
 			continue
 		}
 		if _, exists := seen[normalized]; exists {
@@ -436,5 +407,24 @@ func filterAllowedDeleteKeys(keys []string) []string {
 		seen[normalized] = struct{}{}
 		result = append(result, normalized)
 	}
-	return result
+	return result, nil
+}
+
+func validateCompletedAssetContentType(contentType string, objectKey string) error {
+	normalizedContentType := normalizeContentType(contentType)
+	expectedExtension, ok := allowedAssetUploadContentTypes[normalizedContentType]
+	if !ok {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid_content_type")
+	}
+	extension := strings.ToLower(strings.TrimSpace(filepath.Ext(objectKey)))
+	if normalizedContentType == "image/jpeg" {
+		if extension == ".jpg" || extension == ".jpeg" {
+			return nil
+		}
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid_file_extension")
+	}
+	if extension != expectedExtension {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid_file_extension")
+	}
+	return nil
 }

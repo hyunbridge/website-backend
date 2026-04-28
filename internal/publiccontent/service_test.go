@@ -10,11 +10,11 @@ import (
 
 type stubPublishedContentStore struct{}
 
-func (stubPublishedContentStore) GetPublishedHomeDocument() (store.HomeDocumentDTO, error) {
+func (stubPublishedContentStore) GetPublishedHomeDocument(ctx context.Context) (store.HomeDocumentDTO, error) {
 	return store.HomeDocumentDTO{ID: "home"}, nil
 }
 
-func (stubPublishedContentStore) ListPostDTOsFiltered(includeDraft bool, page int, pageSize int, tagID string) []store.PostDTO {
+func (stubPublishedContentStore) ListPostDTOsFiltered(ctx context.Context, includeDraft bool, page int, pageSize int, tagID string) ([]store.PostDTO, error) {
 	return []store.PostDTO{
 		{
 			ID:    "post-1",
@@ -24,25 +24,26 @@ func (stubPublishedContentStore) ListPostDTOsFiltered(includeDraft bool, page in
 				{ID: "tag-1", Name: "Go", Slug: "go"},
 			},
 		},
-	}
+	}, nil
 }
 
-func (stubPublishedContentStore) GetPostDTOBySlug(slug string, includeDraft bool) (store.PostDTO, error) {
+func (stubPublishedContentStore) GetPostDTOBySlug(ctx context.Context, slug string, includeDraft bool) (store.PostDTO, error) {
 	return store.PostDTO{}, store.ErrNotFound()
 }
 
-func (stubPublishedContentStore) GetPublishedPostVersionByID(versionID string) (store.PostVersionDTO, error) {
+func (stubPublishedContentStore) GetPublishedPostVersionByID(ctx context.Context, versionID string) (store.PostVersionDTO, error) {
 	return store.PostVersionDTO{}, store.ErrNotFound()
 }
 
-func (stubPublishedContentStore) ListTags() []store.TagDTO {
+func (stubPublishedContentStore) ListTags(ctx context.Context) []store.TagDTO {
 	return []store.TagDTO{
 		{ID: "tag-1", Name: "Go", Slug: "go"},
 		{ID: "tag-2", Name: "Astro", Slug: "astro"},
+		{ID: "tag-unused", Name: "Draft Only", Slug: "draft-only"},
 	}
 }
 
-func (stubPublishedContentStore) ListProjectDTOs(includeDraft bool) []store.ProjectDTO {
+func (stubPublishedContentStore) ListProjectDTOs(ctx context.Context, includeDraft bool) ([]store.ProjectDTO, error) {
 	return []store.ProjectDTO{
 		{
 			ID:    "project-1",
@@ -52,14 +53,14 @@ func (stubPublishedContentStore) ListProjectDTOs(includeDraft bool) []store.Proj
 				{ID: "tag-2", Name: "Astro", Slug: "astro"},
 			},
 		},
-	}
+	}, nil
 }
 
-func (stubPublishedContentStore) GetProjectDTOBySlug(slug string, includeDraft bool) (store.ProjectDTO, error) {
+func (stubPublishedContentStore) GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (store.ProjectDTO, error) {
 	return store.ProjectDTO{}, store.ErrNotFound()
 }
 
-func (stubPublishedContentStore) GetPublishedProjectVersionByID(versionID string) (store.ProjectVersionDTO, error) {
+func (stubPublishedContentStore) GetPublishedProjectVersionByID(ctx context.Context, versionID string) (store.ProjectVersionDTO, error) {
 	return store.ProjectVersionDTO{}, store.ErrNotFound()
 }
 
@@ -139,7 +140,7 @@ type failingHomePublishedContentStore struct {
 	stubPublishedContentStore
 }
 
-func (f failingHomePublishedContentStore) GetPublishedHomeDocument() (store.HomeDocumentDTO, error) {
+func (f failingHomePublishedContentStore) GetPublishedHomeDocument(ctx context.Context) (store.HomeDocumentDTO, error) {
 	return store.HomeDocumentDTO{}, errors.New("db unavailable")
 }
 
@@ -248,6 +249,25 @@ func TestServiceFallsBackToCurrentWhenLiveSnapshotIsMissing(t *testing.T) {
 	}
 	if snapshots.postsCalls != 1 {
 		t.Fatalf("expected one snapshot attempt, got %d", snapshots.postsCalls)
+	}
+}
+
+func TestServiceCurrentTagsAreDerivedFromPublishedContent(t *testing.T) {
+	t.Parallel()
+
+	service := NewService(stubPublishedContentStore{}, nil, nil)
+
+	tags, err := service.ListTags(context.Background(), "")
+	if err != nil {
+		t.Fatalf("ListTags returned error: %v", err)
+	}
+	if len(tags) != 2 {
+		t.Fatalf("expected only tags used by published content, got %d: %#v", len(tags), tags)
+	}
+	for _, tag := range tags {
+		if tag.ID == "tag-unused" {
+			t.Fatalf("ListTags included unused tag: %#v", tags)
+		}
 	}
 }
 

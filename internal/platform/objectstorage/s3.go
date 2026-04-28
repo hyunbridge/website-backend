@@ -34,6 +34,16 @@ type PutObjectInput struct {
 	Metadata           map[string]string
 }
 
+type ObjectMetadata struct {
+	ContentLength int64
+	ContentType   string
+}
+
+type PresignedPostUpload struct {
+	URL    string            `json:"url"`
+	Fields map[string]string `json:"fields"`
+}
+
 func New(cfg config.Config) Client {
 	client := Client{cfg: cfg}
 	if !client.IsConfigured() {
@@ -70,33 +80,47 @@ func (c Client) PublicURL(key string) string {
 	return base + "/" + strings.TrimPrefix(c.cfg.S3Bucket, "/") + "/" + strings.TrimPrefix(key, "/")
 }
 
-func (c Client) PresignPutObject(key, contentType string, expires time.Duration) (string, error) {
+func (c Client) PresignPostObject(ctx context.Context, key, contentType string, maxBytes int64, expires time.Duration) (PresignedPostUpload, error) {
 	if err := c.ensureReady(); err != nil {
-		return "", err
+		return PresignedPostUpload{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxBytes <= 0 {
+		return PresignedPostUpload{}, fmt.Errorf("max upload bytes must be greater than 0")
 	}
 
-	presigned, err := c.presignClient.PresignPutObject(
-		context.Background(),
+	presigned, err := c.presignClient.PresignPostObject(
+		ctx,
 		&s3.PutObjectInput{
 			Bucket:      aws.String(c.cfg.S3Bucket),
 			Key:         aws.String(normalizeKey(key)),
 			ContentType: aws.String(contentType),
 			ACL:         types.ObjectCannedACLPublicRead,
 		},
-		func(options *s3.PresignOptions) {
+		func(options *s3.PresignPostOptions) {
 			options.Expires = expires
+			options.Conditions = append(options.Conditions,
+				[]any{"content-length-range", int64(1), maxBytes},
+				map[string]string{"Content-Type": contentType},
+				map[string]string{"acl": string(types.ObjectCannedACLPublicRead)},
+			)
 		},
 	)
 	if err != nil {
-		return "", err
+		return PresignedPostUpload{}, err
 	}
 
-	return presigned.URL, nil
+	return PresignedPostUpload{URL: presigned.URL, Fields: presigned.Values}, nil
 }
 
-func (c Client) DeleteObjects(keys []string) error {
+func (c Client) DeleteObjects(ctx context.Context, keys []string) error {
 	if err := c.ensureReady(); err != nil {
 		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	objects := make([]types.ObjectIdentifier, 0, len(keys))
@@ -111,7 +135,7 @@ func (c Client) DeleteObjects(keys []string) error {
 		return nil
 	}
 
-	result, err := c.client.DeleteObjects(context.Background(), &s3.DeleteObjectsInput{
+	result, err := c.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 		Bucket: aws.String(c.cfg.S3Bucket),
 		Delete: &types.Delete{
 			Objects: objects,
@@ -133,30 +157,46 @@ func (c Client) DeleteObjects(keys []string) error {
 	return nil
 }
 
-func (c Client) ObjectExists(key string) (bool, error) {
-	if err := c.ensureReady(); err != nil {
-		return false, err
-	}
-
-	_, err := c.client.HeadObject(context.Background(), &s3.HeadObjectInput{
-		Bucket: aws.String(c.cfg.S3Bucket),
-		Key:    aws.String(normalizeKey(key)),
-	})
+func (c Client) ObjectExists(ctx context.Context, key string) (bool, error) {
+	_, err := c.HeadObject(ctx, key)
 	if err == nil {
 		return true, nil
 	}
-
 	var responseErr *smithyhttp.ResponseError
 	if errors.As(err, &responseErr) && responseErr.HTTPStatusCode() == http.StatusNotFound {
 		return false, nil
 	}
-
 	return false, err
 }
 
-func (c Client) PutObject(input PutObjectInput) error {
+func (c Client) HeadObject(ctx context.Context, key string) (ObjectMetadata, error) {
+	if err := c.ensureReady(); err != nil {
+		return ObjectMetadata{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	result, err := c.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(c.cfg.S3Bucket),
+		Key:    aws.String(normalizeKey(key)),
+	})
+	if err != nil {
+		return ObjectMetadata{}, err
+	}
+
+	return ObjectMetadata{
+		ContentLength: aws.ToInt64(result.ContentLength),
+		ContentType:   aws.ToString(result.ContentType),
+	}, nil
+}
+
+func (c Client) PutObject(ctx context.Context, input PutObjectInput) error {
 	if err := c.ensureReady(); err != nil {
 		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	metadata := make(map[string]string, len(input.Metadata))
@@ -169,7 +209,7 @@ func (c Client) PutObject(input PutObjectInput) error {
 		metadata[trimmedKey] = trimmedValue
 	}
 
-	_, err := c.client.PutObject(context.Background(), &s3.PutObjectInput{
+	_, err := c.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:             aws.String(c.cfg.S3Bucket),
 		Key:                aws.String(normalizeKey(input.Key)),
 		Body:               bytes.NewReader(input.Body),

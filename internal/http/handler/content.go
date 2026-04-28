@@ -27,7 +27,7 @@ func (h ContentHandler) ListPosts(c echo.Context) error {
 	pageSize, _ := strconv.Atoi(c.QueryParam("pageSize"))
 	tagID := c.QueryParam("tagId")
 	at := c.QueryParam("at")
-	posts, err := h.content.ListPosts(c.Request().Context(), at, page, pageSize, tagID)
+	posts, err := h.content.ListPosts(c.Request().Context(), at, normalizePage(page), normalizePageSize(pageSize), tagID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound()) {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "snapshot_not_found"})
@@ -58,7 +58,7 @@ func (h ContentHandler) GetPublishedPostVersion(c echo.Context) error {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "content_unavailable"})
 	}
 
-	version, err := h.content.GetPublishedPostVersionByID(c.Param("versionId"))
+	version, err := h.content.GetPublishedPostVersionByID(c.Request().Context(), c.Param("versionId"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "post_version_not_found"})
 	}
@@ -123,7 +123,7 @@ func (h ContentHandler) GetPublishedProjectVersion(c echo.Context) error {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "content_unavailable"})
 	}
 
-	version, err := h.content.GetPublishedProjectVersionByID(c.Param("versionId"))
+	version, err := h.content.GetPublishedProjectVersionByID(c.Request().Context(), c.Param("versionId"))
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "project_version_not_found"})
 	}
