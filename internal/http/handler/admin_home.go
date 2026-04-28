@@ -25,7 +25,7 @@ func requireHomeAdminActorID(c echo.Context) (string, error) {
 }
 
 func (h AdminHomeHandler) GetHome(c echo.Context) error {
-	return c.JSON(http.StatusOK, h.store.GetHomeDocument())
+	return c.JSON(http.StatusOK, h.store.GetHomeDocument(c.Request().Context()))
 }
 
 func (h AdminHomeHandler) SaveHome(c echo.Context) error {
@@ -41,7 +41,7 @@ func (h AdminHomeHandler) SaveHome(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	doc, err := h.store.SaveHomeDraft(actorID, req.Data, req.ChangeDescription, req.ForceNewVersion)
+	doc, err := h.store.SaveHomeDraft(c.Request().Context(), actorID, req.Data, req.ChangeDescription, req.ForceNewVersion)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_save_home"})
 	}
@@ -59,7 +59,7 @@ func (h AdminHomeHandler) SaveHomeVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	doc, err := h.store.SaveHomeVersion(actorID, req.ChangeDescription)
+	doc, err := h.store.SaveHomeVersion(c.Request().Context(), actorID, req.ChangeDescription)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_save_home_version"})
 	}
@@ -71,7 +71,7 @@ func (h AdminHomeHandler) PublishHomeVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	doc, err := h.store.PublishHomeCurrentVersion(actorID)
+	doc, err := h.store.PublishHomeCurrentVersion(c.Request().Context(), actorID)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "home_current_version_not_found"})
 	}
@@ -79,7 +79,7 @@ func (h AdminHomeHandler) PublishHomeVersion(c echo.Context) error {
 }
 
 func (h AdminHomeHandler) ListVersions(c echo.Context) error {
-	return c.JSON(http.StatusOK, h.store.ListHomeVersions())
+	return c.JSON(http.StatusOK, h.store.ListHomeVersions(c.Request().Context()))
 }
 
 func (h AdminHomeHandler) RestoreVersion(c echo.Context) error {
@@ -93,7 +93,7 @@ func (h AdminHomeHandler) RestoreVersion(c echo.Context) error {
 	if actorErr != nil {
 		return actorErr
 	}
-	doc, err := h.store.RestoreHomeVersion(req.VersionNumber, actorID)
+	doc, err := h.store.RestoreHomeVersion(c.Request().Context(), req.VersionNumber, actorID)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "home_version_not_found"})
 	}

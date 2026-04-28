@@ -149,11 +149,11 @@ func parseAdminJWT(cfg config.Config, authHeader string) (map[string]any, error)
 	if strings.TrimSpace(cfg.JWTSecret) == "" {
 		return nil, errors.New("unauthorized")
 	}
-	if !strings.HasPrefix(authHeader, "Bearer ") {
+	tokenString, ok := bearerToken(authHeader)
+	if !ok {
 		return nil, errors.New("missing_or_invalid_authorization_header")
 	}
 
-	tokenString := strings.TrimPrefix(authHeader, "Bearer ")
 	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
 		return []byte(cfg.JWTSecret), nil
 	},
@@ -178,6 +178,18 @@ func parseAdminJWT(cfg config.Config, authHeader string) (map[string]any, error)
 	}
 
 	return map[string]any(claims), nil
+}
+
+func bearerToken(authHeader string) (string, bool) {
+	scheme, token, ok := strings.Cut(strings.TrimSpace(authHeader), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	token = strings.TrimSpace(token)
+	if token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return "", false
+	}
+	return token, true
 }
 
 func secretsEqual(expected string, provided string) bool {

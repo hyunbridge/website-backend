@@ -60,7 +60,7 @@ func (h AdminProfileHandler) UpdatePassword(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || len(req.CurrentPassword) < 8 || len(req.Password) < 8 {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_password"})
 	}
-	if err := h.store.UpdateAdminPassword(req.CurrentPassword, req.Password); err != nil {
+	if err := h.store.UpdateAdminPassword(c.Request().Context(), req.CurrentPassword, req.Password); err != nil {
 		if errors.Is(err, store.ErrInvalidPassword()) {
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid_current_password"})
 		}
@@ -71,16 +71,16 @@ func (h AdminProfileHandler) UpdatePassword(c echo.Context) error {
 
 func (h AdminProfileHandler) resolveProfile(c echo.Context) (store.AdminProfile, error) {
 	if actor, ok := custommiddleware.AdminActorFromContext(c); ok && actor.AuthType == "bridge" && h.identityStore != nil {
-		return h.identityStore.GetOrCreateIdentityProfile(actor.UserID, actor.Email)
+		return h.identityStore.GetOrCreateIdentityProfile(c.Request().Context(), actor.UserID, actor.Email)
 	}
 
-	return h.store.GetAdminProfile(), nil
+	return h.store.GetAdminProfile(c.Request().Context()), nil
 }
 
 func (h AdminProfileHandler) updateProfile(c echo.Context, fullName *string, avatarURL *string) (store.AdminProfile, error) {
 	if actor, ok := custommiddleware.AdminActorFromContext(c); ok && actor.AuthType == "bridge" && h.identityStore != nil {
-		return h.identityStore.UpsertIdentityProfile(actor.UserID, actor.Email, fullName, avatarURL)
+		return h.identityStore.UpsertIdentityProfile(c.Request().Context(), actor.UserID, actor.Email, fullName, avatarURL)
 	}
 
-	return h.store.UpdateAdminProfile(fullName, avatarURL)
+	return h.store.UpdateAdminProfile(c.Request().Context(), fullName, avatarURL)
 }

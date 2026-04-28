@@ -78,6 +78,21 @@ func TestRequireAdminJWTRejectsMissingToken(t *testing.T) {
 	}
 }
 
+func TestBearerTokenAcceptsCaseInsensitiveScheme(t *testing.T) {
+	token, ok := bearerToken("bearer token-value")
+	if !ok || token != "token-value" {
+		t.Fatalf("bearerToken() = %q, %v, want token-value, true", token, ok)
+	}
+}
+
+func TestBearerTokenRejectsMalformedHeader(t *testing.T) {
+	for _, header := range []string{"", "Bearer", "Bearer ", "Basic token", "Bearer token extra"} {
+		if token, ok := bearerToken(header); ok {
+			t.Fatalf("bearerToken(%q) = %q, true, want false", header, token)
+		}
+	}
+}
+
 func TestRequireAdminJWTOrBridgeAllowsBridgeSecret(t *testing.T) {
 	cfg := config.Config{AdminBridgeSecret: "bridge-secret", JWTSecret: "test-secret", JWTIssuer: "issuer", JWTAudience: "audience", AccessTokenTTL: time.Hour}
 	e := echo.New()

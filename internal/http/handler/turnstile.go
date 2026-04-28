@@ -8,12 +8,12 @@ import (
 )
 
 func shouldBypassTurnstile(cfg config.Config) bool {
-	return strings.TrimSpace(cfg.TurnstileSecret) == "" && strings.ToLower(strings.TrimSpace(cfg.AppEnv)) != "production"
+	return strings.TrimSpace(cfg.TurnstileSecret) == "" && !cfg.IsProduction()
 }
 
-func verifyTurnstile(cfg config.Config, token string) error {
+func verifyTurnstile(cfg config.Config, token string, remoteIP string) error {
 	if shouldBypassTurnstile(cfg) {
 		return nil
 	}
-	return turnstile.Verify(cfg.TurnstileSecret, token)
+	return turnstile.Verify(cfg.TurnstileSecret, token, remoteIP)
 }
