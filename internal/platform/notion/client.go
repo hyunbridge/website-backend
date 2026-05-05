@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,7 +14,10 @@ import (
 	"time"
 )
 
-const apiBaseURL = "https://www.notion.so/api/v3"
+const (
+	apiBaseURL              = "https://www.notion.so/api/v3"
+	maxNotionAPIResponseLen = 16 << 20
+)
 
 var (
 	pageIDRegex      = regexp.MustCompile(`\b([\da-f]{32})\b`)
@@ -358,7 +362,7 @@ func (c Client) post(ctx context.Context, endpoint string, body any, out any) er
 		return fmt.Errorf("notion api %s returned %d", endpoint, response.StatusCode)
 	}
 
-	return json.NewDecoder(response.Body).Decode(out)
+	return json.NewDecoder(io.LimitReader(response.Body, maxNotionAPIResponseLen)).Decode(out)
 }
 
 func asMap(value any) (map[string]any, bool) {

@@ -44,15 +44,16 @@ func (h AuthHandler) Login(c echo.Context) error {
 	if !shouldBypassTurnstile(h.cfg) && strings.TrimSpace(req.CaptchaToken) == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "captcha_required"})
 	}
-	if err := verifyTurnstile(h.cfg, req.CaptchaToken, c.RealIP()); err != nil {
+	if err := verifyTurnstile(c.Request().Context(), h.cfg, req.CaptchaToken, c.RealIP()); err != nil {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "captcha_verification_failed"})
 	}
 
-	if !h.store.AuthenticateAdmin(c.Request().Context(), req.Email, req.Password) {
+	profile, ok := h.store.AuthenticateAdmin(c.Request().Context(), req.Email, req.Password)
+	if !ok {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid_credentials"})
 	}
 
-	token, err := h.tokenService.IssueAdminToken(h.store.GetAdminProfile(c.Request().Context()))
+	token, err := h.tokenService.IssueAdminToken(profile)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_issue_token"})
 	}

@@ -61,6 +61,14 @@ func TestIssueAdminToken(t *testing.T) {
 	if got := token.ExpiresIn; got != int64(2*time.Hour/time.Second) {
 		t.Fatalf("ExpiresIn = %d, want %d", got, int64(2*time.Hour/time.Second))
 	}
+
+	typedClaims, err := ParseAdminToken(cfg, token.AccessToken)
+	if err != nil {
+		t.Fatalf("ParseAdminToken() error = %v", err)
+	}
+	if typedClaims.Subject != "admin-1" || typedClaims.Role != "admin" || typedClaims.Email != "admin@example.com" {
+		t.Fatalf("ParseAdminToken() = %#v, want admin claims", typedClaims)
+	}
 }
 
 func TestIssueAdminTokenRequiresSecretAndSubject(t *testing.T) {

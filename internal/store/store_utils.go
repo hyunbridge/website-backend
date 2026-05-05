@@ -2,6 +2,14 @@ package store
 
 import "strings"
 
+func strPtr(value string) *string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 func cloneOptionalString(value *string) *string {
 	if value == nil {
 		return nil

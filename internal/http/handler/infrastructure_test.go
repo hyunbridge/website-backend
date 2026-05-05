@@ -125,8 +125,6 @@ func TestFilterAllowedDeleteKeysRequiresKnownAssetOrActorAvatar(t *testing.T) {
 		"assets/post-1/unknown.webp",
 		"avatars/admin-1/me.png",
 		"avatars/other-user/avatar.png",
-		"misc/file.png",
-		"/assets/post-1/known.webp",
 	})
 	if err != nil {
 		t.Fatalf("filterAllowedDeleteKeys() error = %v", err)
@@ -145,20 +143,134 @@ func TestFilterAllowedDeleteKeysRequiresKnownAssetOrActorAvatar(t *testing.T) {
 
 func TestTokenFromAuthorization(t *testing.T) {
 	e := echo.New()
-	req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
-	req.Header.Set(echo.HeaderAuthorization, "Bearer header-token")
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-
-	if got := tokenFromAuthorization(c); got != "header-token" {
-		t.Fatalf("tokenFromAuthorization() = %q, want %q", got, "header-token")
+	tests := []struct {
+		name   string
+		header string
+		want   string
+	}{
+		{name: "uppercase bearer", header: "Bearer header-token", want: "header-token"},
+		{name: "lowercase bearer", header: "bearer header-token", want: "header-token"},
+		{name: "extra token chunk", header: "Bearer header-token extra", want: ""},
+		{name: "embedded whitespace", header: "Bearer header token", want: ""},
+		{name: "extra spaces", header: "Bearer  header-token", want: ""},
+		{name: "tab separator", header: "Bearer\theader-token", want: ""},
+		{name: "wrong scheme", header: "Basic header-token", want: ""},
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
-	rec = httptest.NewRecorder()
-	c = e.NewContext(req, rec)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
+			req.Header.Set(echo.HeaderAuthorization, tc.header)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+
+			if got := tokenFromAuthorization(c); got != tc.want {
+				t.Fatalf("tokenFromAuthorization() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
 	if got := tokenFromAuthorization(c); got != "" {
 		t.Fatalf("tokenFromAuthorization() = %q, want empty token from query string", got)
+	}
+}
+
+func TestCompleteAssetUploadRejectsUnsafeObjectKeys(t *testing.T) {
+	e := echo.New()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "traversal component",
+			body: `{"resourceType":"post","resourceId":"post-1","objectKey":"assets/post-1/../evil.jpg"}`,
+		},
+		{
+			name: "empty segment",
+			body: `{"resourceType":"post","resourceId":"post-1","objectKey":"assets/post-1//evil.jpg"}`,
+		},
+		{
+			name: "backslash",
+			body: `{"resourceType":"post","resourceId":"post-1","objectKey":"assets/post-1/evil\\path.jpg"}`,
+		},
+		{
+			name: "control character",
+			body: `{"resourceType":"post","resourceId":"post-1","objectKey":"assets/post-1/\u001fevil.jpg"}`,
+		},
+		{
+			name: "outside expected prefix",
+			body: `{"resourceType":"post","resourceId":"post-1","objectKey":"uploads/post-1/evil.jpg"}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+
+			if err := (InfrastructureHandler{}).CompleteAssetUpload(c); err != nil {
+				t.Fatalf("CompleteAssetUpload() error = %v", err)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("CompleteAssetUpload() status = %d, want %d", rec.Code, http.StatusBadRequest)
+			}
+			if got := rec.Body.String(); !strings.Contains(got, `"error":"invalid_object_key"`) {
+				t.Fatalf("CompleteAssetUpload() body = %s, want invalid_object_key", got)
+			}
+		})
+	}
+}
+
+func TestDeleteObjectsRejectsUnsafeKeys(t *testing.T) {
+	e := echo.New()
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "traversal component",
+			body: `{"keys":["assets/post-1/../evil.jpg"]}`,
+		},
+		{
+			name: "empty segment",
+			body: `{"keys":["assets/post-1//evil.jpg"]}`,
+		},
+		{
+			name: "backslash",
+			body: `{"keys":["avatars/admin-1/evil\\path.jpg"]}`,
+		},
+		{
+			name: "control character",
+			body: `{"keys":["avatars/admin-1/\u001fevil.jpg"]}`,
+		},
+		{
+			name: "outside expected prefix",
+			body: `{"keys":["uploads/post-1/evil.jpg"]}`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			rec := httptest.NewRecorder()
+			c := e.NewContext(req, rec)
+
+			if err := (InfrastructureHandler{}).DeleteObjects(c); err != nil {
+				t.Fatalf("DeleteObjects() error = %v", err)
+			}
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("DeleteObjects() status = %d, want %d", rec.Code, http.StatusBadRequest)
+			}
+			if got := rec.Body.String(); !strings.Contains(got, `"error":"invalid_keys"`) {
+				t.Fatalf("DeleteObjects() body = %s, want invalid_keys", got)
+			}
+		})
 	}
 }
 
@@ -205,7 +317,7 @@ func TestTurnstileBypassInDevelopment(t *testing.T) {
 	if !shouldBypassTurnstile(cfg) {
 		t.Fatalf("shouldBypassTurnstile() = false, want true")
 	}
-	if err := verifyTurnstile(cfg, "", ""); err != nil {
+	if err := verifyTurnstile(context.Background(), cfg, "", ""); err != nil {
 		t.Fatalf("verifyTurnstile() error = %v, want nil", err)
 	}
 }

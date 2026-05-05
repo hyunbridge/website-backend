@@ -3,22 +3,19 @@ package handler
 import (
 	"net/http"
 
+	custommiddleware "github.com/hyunbridge/website/backend/internal/http/middleware"
 	"github.com/labstack/echo/v4"
 )
 
 func (h AuthHandler) Me(c echo.Context) error {
-	claims, ok := c.Get("claims").(map[string]any)
+	claims, ok := custommiddleware.AdminClaimsFromContext(c)
 	if !ok {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 	}
 
-	subject, _ := claims["sub"].(string)
-	email, _ := claims["email"].(string)
-	role, _ := claims["role"].(string)
-
 	return c.JSON(http.StatusOK, map[string]string{
-		"id":    subject,
-		"email": email,
-		"role":  role,
+		"id":    claims.Subject,
+		"email": claims.Email,
+		"role":  claims.Role,
 	})
 }

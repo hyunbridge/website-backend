@@ -44,6 +44,13 @@ func TestRequireAdminJWTAllowsValidToken(t *testing.T) {
 		if actor.UserID != "admin-1" || actor.Email != "admin@example.com" || actor.AuthType != "jwt" {
 			t.Fatalf("AdminActorFromContext() = %#v, want jwt actor", actor)
 		}
+		claims, ok := AdminClaimsFromContext(c)
+		if !ok {
+			t.Fatalf("AdminClaimsFromContext() ok = false, want true")
+		}
+		if claims.Subject != "admin-1" || claims.Email != "admin@example.com" || claims.Role != "admin" {
+			t.Fatalf("AdminClaimsFromContext() = %#v, want admin claims", claims)
+		}
 		return c.String(http.StatusOK, "ok")
 	})
 

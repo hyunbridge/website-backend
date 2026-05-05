@@ -36,6 +36,62 @@ func TestValidateForServerRejectsPlaceholderSecretsInProduction(t *testing.T) {
 	}
 }
 
+func TestValidateForServerRequiresJWTSecretInAllEnvironments(t *testing.T) {
+	cfg := Config{
+		PostgresDSN:            testPostgresDSN,
+		AppEnv:                 "development",
+		AccessTokenTTL:         time.Hour,
+		ProtectedEmailTokenTTL: 30 * time.Minute,
+		AssetGCInterval:        time.Minute,
+		AssetGCBatchSize:       1,
+		AssetGCMaxAttempts:     1,
+		AssetMaxUploadBytes:    1024,
+	}
+
+	if err := cfg.ValidateForServer(); err == nil {
+		t.Fatalf("ValidateForServer() error = nil, want non-nil")
+	}
+}
+
+func TestValidateForServerRequiresProtectedEmailTokenSecretWhenProtectedEmailConfigured(t *testing.T) {
+	cfg := Config{
+		PostgresDSN:            testPostgresDSN,
+		AppEnv:                 "development",
+		JWTSecret:              testJWTSecret,
+		AccessTokenTTL:         time.Hour,
+		ProtectedEmail:         "admin@example.com",
+		ProtectedEmailTokenTTL: 30 * time.Minute,
+		AssetGCInterval:        time.Minute,
+		AssetGCBatchSize:       1,
+		AssetGCMaxAttempts:     1,
+		AssetMaxUploadBytes:    1024,
+	}
+
+	if err := cfg.ValidateForServer(); err == nil {
+		t.Fatalf("ValidateForServer() error = nil, want non-nil")
+	}
+}
+
+func TestValidateForServerTrimsProtectedEmailBeforeRequiringTokenSecret(t *testing.T) {
+	cfg := Config{
+		PostgresDSN:            testPostgresDSN,
+		AppEnv:                 "development",
+		JWTSecret:              testJWTSecret,
+		AccessTokenTTL:         time.Hour,
+		ProtectedEmail:         "   ",
+		ProtectedEmailTokenTTL: 30 * time.Minute,
+		CORSAllowedOrigins:     []string{"http://localhost:3000"},
+		AssetGCInterval:        time.Minute,
+		AssetGCBatchSize:       1,
+		AssetGCMaxAttempts:     1,
+		AssetMaxUploadBytes:    1024,
+	}
+
+	if err := cfg.ValidateForServer(); err != nil {
+		t.Fatalf("ValidateForServer() error = %v, want nil", err)
+	}
+}
+
 func TestValidateForServerRejectsWildcardCorsInProduction(t *testing.T) {
 	cfg := Config{
 		PostgresDSN:            testPostgresDSN,
@@ -124,6 +180,24 @@ func TestValidateForServerRejectsCorsOriginWithPath(t *testing.T) {
 		AssetGCInterval:        time.Minute,
 		AssetGCBatchSize:       1,
 		AssetGCMaxAttempts:     1,
+	}
+
+	if err := cfg.ValidateForServer(); err == nil {
+		t.Fatalf("ValidateForServer() error = nil, want non-nil")
+	}
+}
+
+func TestValidateForServerRejectsBlankCorsOrigins(t *testing.T) {
+	cfg := Config{
+		PostgresDSN:            testPostgresDSN,
+		AppEnv:                 "development",
+		CORSAllowedOrigins:     []string{" ", "\t"},
+		AccessTokenTTL:         time.Hour,
+		ProtectedEmailTokenTTL: 30 * time.Minute,
+		AssetGCInterval:        time.Minute,
+		AssetGCBatchSize:       1,
+		AssetGCMaxAttempts:     1,
+		AssetMaxUploadBytes:    1024,
 	}
 
 	if err := cfg.ValidateForServer(); err == nil {

@@ -12,16 +12,18 @@ import (
 )
 
 const (
-	argon2MemoryKiB  uint32 = 64 * 1024
-	argon2Iterations uint32 = 3
-	argon2SaltLen           = 16
-	argon2KeyLen            = 32
+	argon2MemoryKiB           uint32 = 64 * 1024
+	argon2Iterations          uint32 = 3
+	argon2Parallelism         uint8  = 2
+	argon2SaltLen                    = 16
+	argon2KeyLen                     = 32
+	maxArgon2MemoryKiB        uint32 = 256 * 1024
+	maxArgon2Iterations       uint32 = 10
+	maxArgon2Parallelism      uint8  = 8
+	fallbackAdminPasswordHash        = "$argon2id$v=19$m=65536,t=3,p=2$ZmFsbGJhY2stc2FsdC0wMQ$E0a/7/+vB46LJaQB8AWt1LEEejtu3gRv8n+ouxzva7s"
 )
 
-var (
-	argon2Encoding            = base64.RawStdEncoding
-	fallbackAdminPasswordHash = mustHashPasswordArgon2id("not-the-real-admin-password")
-)
+var argon2Encoding = base64.RawStdEncoding
 
 type argon2idConfig struct {
 	memory      uint32
@@ -30,8 +32,7 @@ type argon2idConfig struct {
 }
 
 func hashPasswordArgon2id(password string) (string, error) {
-	password = strings.TrimSpace(password)
-	if password == "" {
+	if password == "" || strings.TrimSpace(password) == "" {
 		return "", fmt.Errorf("password is required")
 	}
 
@@ -45,7 +46,7 @@ func hashPasswordArgon2id(password string) (string, error) {
 		salt,
 		argon2Iterations,
 		argon2MemoryKiB,
-		2,
+		argon2Parallelism,
 		argon2KeyLen,
 	)
 
@@ -54,7 +55,7 @@ func hashPasswordArgon2id(password string) (string, error) {
 		argon2.Version,
 		argon2MemoryKiB,
 		argon2Iterations,
-		2,
+		argon2Parallelism,
 		argon2Encoding.EncodeToString(salt),
 		argon2Encoding.EncodeToString(hash),
 	), nil
@@ -67,7 +68,7 @@ func verifyPasswordArgon2id(encodedHash string, password string) bool {
 	}
 
 	computedHash := argon2.IDKey(
-		[]byte(strings.TrimSpace(password)),
+		[]byte(password),
 		salt,
 		config.iterations,
 		config.memory,
@@ -155,14 +156,9 @@ func parseArgon2idConfig(raw string) (argon2idConfig, bool) {
 	if config.memory == 0 || config.iterations == 0 || config.parallelism == 0 {
 		return argon2idConfig{}, false
 	}
+	if config.memory > maxArgon2MemoryKiB || config.iterations > maxArgon2Iterations || config.parallelism > maxArgon2Parallelism {
+		return argon2idConfig{}, false
+	}
 
 	return config, true
-}
-
-func mustHashPasswordArgon2id(password string) string {
-	hash, err := hashPasswordArgon2id(password)
-	if err != nil {
-		panic("failed to initialize fallback admin password hash")
-	}
-	return hash
 }

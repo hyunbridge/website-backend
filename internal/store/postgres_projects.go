@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"sort"
 	"strings"
@@ -18,45 +19,23 @@ func (s *PostgresStore) ListProjectDTOs(ctx context.Context, includeDraft bool) 
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
 
-	query := `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE type='project'
-`
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	rows := make([]contentItemModel, 0)
+	query := s.db.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("type = ?", ContentTypeProject)
 	if !includeDraft {
-		query += ` AND status='published' AND published_version_id IS NOT NULL`
+		query = query.Where("status = ?", "published").Where("published_version_id IS NOT NULL")
 	}
-	query += ` ORDER BY published_at DESC NULLS LAST, created_at DESC`
-	rows, err := s.query(ctx, query)
-	if err != nil {
+	if err := query.OrderExpr("published_at DESC NULLS LAST, created_at DESC").Scan(ctx); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	items := make([]contentItemRow, 0)
-	for rows.Next() {
-		var item contentItemRow
-		if scanErr := rows.Scan(
-			&item.ID,
-			&item.Type,
-			&item.OwnerID,
-			&item.Slug,
-			&item.Title,
-			&item.Summary,
-			&item.CoverImage,
-			&item.Status,
-			&item.PublishedAt,
-			&item.CurrentVersionID,
-			&item.PublishedVersionID,
-			&item.CreatedAt,
-			&item.UpdatedAt,
-		); scanErr != nil {
-			return nil, scanErr
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	items := make([]contentItemRow, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, contentItemRowFromModel(row))
 	}
 	dtos, err := s.hydrateProjects(ctx, items, includeDraft)
 	if err != nil {
@@ -69,6 +48,26 @@ WHERE type='project'
 		return dtos[i].CreatedAt > dtos[j].CreatedAt
 	})
 	return dtos, nil
+}
+
+func (s *PostgresStore) CountProjects(ctx context.Context, includeDraft bool) (int, error) {
+	ctx, cancel := operationContext(ctx, 10*time.Second)
+	defer cancel()
+
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	query := s.db.NewSelect().
+		Model((*contentItemModel)(nil)).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Where("type = ?", ContentTypeProject)
+	if !includeDraft {
+		query = query.Where("status = ?", "published").Where("published_version_id IS NOT NULL")
+	}
+
+	count, err := query.Count(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("count projects: %w", err)
+	}
+	return count, nil
 }
 
 func (s *PostgresStore) GetProjectDTOByID(ctx context.Context, id string) (ProjectDTO, error) {
@@ -91,18 +90,24 @@ func (s *PostgresStore) GetProjectDTOByID(ctx context.Context, id string) (Proje
 func (s *PostgresStore) GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (ProjectDTO, error) {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	query := `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE type='project' AND slug=$1
-`
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	var row contentItemModel
+	query := s.db.NewSelect().
+		Model(&row).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("type = ?", ContentTypeProject).
+		Where("slug = ?", strings.TrimSpace(slug))
 	if !includeDraft {
-		query += ` AND status='published' AND published_version_id IS NOT NULL`
+		query = query.Where("status = ?", "published").Where("published_version_id IS NOT NULL")
 	}
-	item, err := scanContentItem(s.queryRow(ctx, query, strings.TrimSpace(slug)))
-	if err != nil {
+	if err := query.Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ProjectDTO{}, ErrNotFound()
+		}
 		return ProjectDTO{}, err
 	}
+	item := contentItemRowFromModel(row)
 	dtos, err := s.hydrateProjects(ctx, []contentItemRow{item}, includeDraft)
 	if err != nil || len(dtos) == 0 {
 		if err != nil {
@@ -131,26 +136,27 @@ func (s *PostgresStore) CreateProject(ctx context.Context, ownerID, title, slug,
 	now := time.Now().UTC()
 	itemID := internalid.NewPersistentID()
 	versionID := internalid.NewPersistentID()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return persistedProject{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_items}} (
-  id, type, owner_id, slug, title, summary, cover_image, status, published_at,
-  current_version_id, published_version_id, source, created_at, updated_at
-) VALUES ($1,'project',$2,$3,$4,$5,NULL,'draft',NULL,NULL,NULL,'postgres',$6,$7)
-`, itemID, normalizeOptionalString(strPtr(ownerID)), slug, title, summary, now, now)
-	if err != nil {
+	if err := s.insertContentItemTx(ctx, tx, contentItemModel{
+		ID:        itemID,
+		Type:      "project",
+		OwnerID:   CloneOptionalString(strPtr(ownerID)),
+		Slug:      strPtr(slug),
+		Title:     title,
+		Summary:   strPtr(summary),
+		Status:    StatusDraft,
+		Source:    ContentSourcePostgres,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
 		return persistedProject{}, err
 	}
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{project_contents}} (content_item_id, sort_order, links)
-VALUES ($1,$2,$3)
-`, itemID, 0, []byte(`[]`))
-	if err != nil {
+	if err := s.upsertProjectContentTx(ctx, tx, itemID, 0, []byte(`[]`)); err != nil {
 		return persistedProject{}, err
 	}
 	initialBody, _ := encodeProjectSnapshot(projectVersionSnapshot{
@@ -159,20 +165,27 @@ VALUES ($1,$2,$3)
 		TagIDs:    []string{},
 		Links:     []ProjectLinkDTO{},
 	})
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,1,'draft','json',$3,$4,$5,$6,$7,$8)
-`, versionID, itemID, title, summary, initialBody, normalizeOptionalString(strPtr(ownerID)), "Initial draft", now)
-	if err != nil {
+	if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+		ID:                versionID,
+		ContentItemID:     itemID,
+		VersionNumber:     1,
+		SnapshotStatus:    StatusDraft,
+		BodyFormat:        BodyFormatJSON,
+		Title:             title,
+		Summary:           strPtr(summary),
+		BodyJSON:          initialBody,
+		CreatedBy:         CloneOptionalString(strPtr(ownerID)),
+		ChangeDescription: strPtr("Initial draft"),
+		CreatedAt:         now,
+	}); err != nil {
 		return persistedProject{}, err
 	}
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET current_version_id=$2, published_version_id=NULL, status='draft', published_at=NULL, updated_at=$3
-WHERE id=$1
-`, itemID, versionID, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               itemID,
+		CurrentVersionID: strPtr(versionID),
+		Status:           "draft",
+		UpdatedAt:        now,
+	}, "current_version_id", "published_version_id", "status", "published_at", "updated_at"); err != nil {
 		return persistedProject{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -196,7 +209,7 @@ WHERE id=$1
 func (s *PostgresStore) PatchProject(ctx context.Context, id string, patch ProjectPatch) (ProjectDTO, error) {
 	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return ProjectDTO{}, err
 	}
@@ -236,13 +249,13 @@ func (s *PostgresStore) PatchProject(ctx context.Context, id string, patch Proje
 			return ProjectDTO{}, err
 		}
 	}
-	nextCover := cloneOptionalString(item.CoverImage)
+	nextCover := CloneOptionalString(item.CoverImage)
 	if patch.CoverImage != nil {
-		nextCover = normalizeOptionalString(patch.CoverImage)
+		nextCover = CloneOptionalString(patch.CoverImage)
 	}
 	nextPublishedAt := toRFC3339Ptr(item.PublishedAt)
 	if patch.PublishedAt != nil {
-		nextPublishedAt = normalizeOptionalString(patch.PublishedAt)
+		nextPublishedAt = CloneOptionalString(patch.PublishedAt)
 	}
 	nextPublishedAtTime := item.PublishedAt
 	if patch.PublishedAt != nil {
@@ -291,51 +304,51 @@ func (s *PostgresStore) PatchProject(ctx context.Context, id string, patch Proje
 		now := time.Now().UTC()
 
 		if currentIsPublished {
-			var nextVersionNumber int
-			if err := s.txQueryRow(ctx, tx, `
-SELECT COALESCE(MAX(version_number), 0) + 1
-FROM {{content_versions}}
-WHERE content_item_id=$1
-`, item.ID).Scan(&nextVersionNumber); err != nil {
+			nextVersionNumber, err := s.nextVersionNumberTx(ctx, tx, item.ID)
+			if err != nil {
 				return ProjectDTO{}, err
 			}
 			targetVersionID = internalid.NewPersistentID()
-			_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,$3,'draft','json',$4,$5,$6,NULL,NULL,$7)
-`, targetVersionID, item.ID, nextVersionNumber, nextTitle, nextSummary, bodyJSON, now)
-			if err != nil {
+			if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+				ID:             targetVersionID,
+				ContentItemID:  item.ID,
+				VersionNumber:  nextVersionNumber,
+				SnapshotStatus: StatusDraft,
+				BodyFormat:     BodyFormatJSON,
+				Title:          nextTitle,
+				Summary:        strPtr(nextSummary),
+				BodyJSON:       bodyJSON,
+				CreatedAt:      now,
+			}); err != nil {
 				return ProjectDTO{}, err
 			}
 		} else {
-			_, err = s.txExec(ctx, tx, `
-UPDATE {{content_versions}}
-SET title=$2, summary=$3, body_json=$4
-WHERE id=$1
-`, version.ID, nextTitle, nextSummary, bodyJSON)
-			if err != nil {
+			if err := s.updateContentVersionTx(ctx, tx, contentVersionModel{
+				ID:       version.ID,
+				Title:    nextTitle,
+				Summary:  strPtr(nextSummary),
+				BodyJSON: bodyJSON,
+			}, "title", "summary", "body_json"); err != nil {
 				return ProjectDTO{}, err
 			}
 		}
 	}
 
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title=$2, slug=$3, summary=$4, cover_image=$5, current_version_id=$6, status=$7, published_at=$8, updated_at=$9
-WHERE id=$1
-`, item.ID, nextTitle, nextSlug, nextSummary, nextCover, targetVersionID, statusFromPublishedVersion(item.PublishedVersionID), nextPublishedAtTime, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               item.ID,
+		Title:            nextTitle,
+		Slug:             strPtr(nextSlug),
+		Summary:          strPtr(nextSummary),
+		CoverImage:       nextCover,
+		CurrentVersionID: strPtr(targetVersionID),
+		Status:           statusFromPublishedVersion(item.PublishedVersionID),
+		PublishedAt:      nextPublishedAtTime,
+		UpdatedAt:        now,
+	}, "title", "slug", "summary", "cover_image", "current_version_id", "status", "published_at", "updated_at"); err != nil {
 		return ProjectDTO{}, err
 	}
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{project_contents}} (content_item_id, sort_order, links)
-VALUES ($1,$2,$3)
-ON CONFLICT (content_item_id)
-DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
-`, item.ID, snapshot.SortOrder, snapshot.Links)
-	if err != nil {
+	if err := s.upsertProjectContentTx(ctx, tx, item.ID, snapshot.SortOrder, snapshot.Links); err != nil {
 		return ProjectDTO{}, err
 	}
 	if patch.TagIDs != nil {
@@ -352,7 +365,7 @@ DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
 func (s *PostgresStore) DeleteProjectWithAssets(ctx context.Context, id string) ([]string, error) {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -362,11 +375,7 @@ func (s *PostgresStore) DeleteProjectWithAssets(ctx context.Context, id string) 
 	if err != nil {
 		return nil, err
 	}
-	commandTag, err := s.txExec(ctx, tx, `DELETE FROM {{content_items}} WHERE id=$1 AND type='project'`, strings.TrimSpace(id))
-	if err != nil {
-		return nil, err
-	}
-	rowsAffected, err := commandTag.RowsAffected()
+	rowsAffected, err := s.deleteContentItemByTypeTx(ctx, tx, id, "project")
 	if err != nil {
 		return nil, err
 	}
@@ -397,9 +406,9 @@ func (s *PostgresStore) GetProjectVersionState(ctx context.Context, id string) (
 				ID:                currentVersion.ID,
 				VersionNumber:     currentVersion.VersionNumber,
 				Title:             currentVersion.Title,
-				Summary:           cloneOptionalString(currentVersion.Summary),
+				Summary:           CloneOptionalString(currentVersion.Summary),
 				BodyMarkdown:      snapshot.Content,
-				ChangeDescription: cloneOptionalString(currentVersion.ChangeDescription),
+				ChangeDescription: CloneOptionalString(currentVersion.ChangeDescription),
 			}
 		}
 	}
@@ -411,16 +420,16 @@ func (s *PostgresStore) GetProjectVersionState(ctx context.Context, id string) (
 			ID:                latest.ID,
 			VersionNumber:     latest.VersionNumber,
 			Title:             latest.Title,
-			Summary:           cloneOptionalString(latest.Summary),
+			Summary:           CloneOptionalString(latest.Summary),
 			BodyMarkdown:      snapshot.Content,
-			ChangeDescription: cloneOptionalString(latest.ChangeDescription),
+			ChangeDescription: CloneOptionalString(latest.ChangeDescription),
 		}
 	}
 	if strings.TrimSpace(current.ID) == "" {
 		current = VersionStateVersionDTO{
 			ID:            deref(item.CurrentVersionID, ""),
 			Title:         item.Title,
-			Summary:       cloneOptionalString(item.Summary),
+			Summary:       CloneOptionalString(item.Summary),
 			BodyMarkdown:  "",
 			VersionNumber: 0,
 		}
@@ -432,9 +441,9 @@ func (s *PostgresStore) GetProjectVersionState(ctx context.Context, id string) (
 	return VersionStateItemDTO{
 			ID:                 item.ID,
 			Title:              item.Title,
-			Summary:            cloneOptionalString(item.Summary),
-			CurrentVersionID:   cloneOptionalString(item.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(item.PublishedVersionID),
+			Summary:            CloneOptionalString(item.Summary),
+			CurrentVersionID:   CloneOptionalString(item.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(item.PublishedVersionID),
 			Status:             status,
 		},
 		current,
@@ -453,23 +462,14 @@ func (s *PostgresStore) UpdateProjectVersion(ctx context.Context, versionID stri
 	if err != nil {
 		return "", err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	normalizedVersionID := strings.TrimSpace(versionID)
-	var itemID string
-	err = s.txQueryRow(ctx, tx, `
-SELECT id
-FROM {{content_items}}
-WHERE type='project' AND current_version_id=$1
-FOR UPDATE
-`, normalizedVersionID).Scan(&itemID)
+	itemID, err := s.findItemIDByCurrentVersionTx(ctx, tx, "project", normalizedVersionID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", ErrNotFound()
-		}
 		return "", err
 	}
 
@@ -489,6 +489,7 @@ FOR UPDATE
 		return "", ErrNotFound()
 	}
 
+	// actorID is reserved for audit log integration.
 	_ = actorID
 	snapshot := decodeProjectSnapshot(version.BodyJSON)
 	snapshot.Content = content
@@ -496,38 +497,38 @@ FOR UPDATE
 		snapshot.Links = normalizeProjectLinksForSnapshot(links, item.ID)
 	}
 	if snapshot.SortOrder == 0 {
-		_ = s.txQueryRow(ctx, tx, `SELECT sort_order FROM {{project_contents}} WHERE content_item_id=$1`, item.ID).Scan(&snapshot.SortOrder)
+		if sortOrder, ok, sortErr := s.getProjectSortOrderTx(ctx, tx, item.ID); sortErr != nil {
+			return "", sortErr
+		} else if ok {
+			snapshot.SortOrder = sortOrder
+		}
 	}
 	bodyJSON, err := encodeProjectSnapshot(snapshot)
 	if err != nil {
 		return "", err
 	}
 
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_versions}}
-SET title=$2, summary=$3, body_json=$4, change_description=$5
-WHERE id=$1
-`, normalizedVersionID, title, summary, bodyJSON, normalizeOptionalString(changeDescription))
-	if err != nil {
+	if err := s.updateContentVersionTx(ctx, tx, contentVersionModel{
+		ID:                normalizedVersionID,
+		Title:             title,
+		Summary:           strPtr(summary),
+		BodyJSON:          bodyJSON,
+		ChangeDescription: CloneOptionalString(changeDescription),
+	}, "title", "summary", "body_json", "change_description"); err != nil {
 		return "", err
 	}
 
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title=$2, summary=$3, status=$4, updated_at=$5
-WHERE id=$1
-`, item.ID, title, summary, statusFromPublishedVersion(item.PublishedVersionID), now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:        item.ID,
+		Title:     title,
+		Summary:   strPtr(summary),
+		Status:    statusFromPublishedVersion(item.PublishedVersionID),
+		UpdatedAt: now,
+	}, "title", "summary", "status", "updated_at"); err != nil {
 		return "", err
 	}
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{project_contents}} (content_item_id, sort_order, links)
-VALUES ($1,$2,$3)
-ON CONFLICT (content_item_id)
-DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
-`, item.ID, snapshot.SortOrder, snapshot.Links)
-	if err != nil {
+	if err := s.upsertProjectContentTx(ctx, tx, item.ID, snapshot.SortOrder, snapshot.Links); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -539,7 +540,7 @@ DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
 func (s *PostgresStore) CreateProjectVersion(ctx context.Context, projectID string, title string, summary string, content string, links []ProjectLinkDTO, actorID string, changeDescription *string) (string, error) {
 	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +569,7 @@ func (s *PostgresStore) SetProjectCurrentVersion(ctx context.Context, projectID,
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -593,7 +594,7 @@ func (s *PostgresStore) SetProjectCurrentVersion(ctx context.Context, projectID,
 func (s *PostgresStore) PublishProjectCurrentVersion(ctx context.Context, projectID, userID string) error {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -615,6 +616,7 @@ func (s *PostgresStore) PublishProjectCurrentVersion(ctx context.Context, projec
 		return ErrNotFound()
 	}
 
+	// userID is reserved for audit log integration.
 	_ = userID
 	snapshot := decodeProjectSnapshot(version.BodyJSON)
 	titleValue := strings.TrimSpace(version.Title)
@@ -627,12 +629,16 @@ func (s *PostgresStore) PublishProjectCurrentVersion(ctx context.Context, projec
 	}
 
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title=$2, summary=$3, cover_image=$4, published_version_id=$5, status='published', published_at=$6, updated_at=$6
-WHERE id=$1
-`, item.ID, titleValue, summaryValue, snapshot.CoverImage, currentVersionID, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:                 item.ID,
+		Title:              titleValue,
+		Summary:            strPtr(summaryValue),
+		CoverImage:         snapshot.CoverImage,
+		PublishedVersionID: strPtr(currentVersionID),
+		Status:             StatusPublished,
+		PublishedAt:        &now,
+		UpdatedAt:          now,
+	}, "title", "summary", "cover_image", "published_version_id", "status", "published_at", "updated_at"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -641,7 +647,7 @@ WHERE id=$1
 func (s *PostgresStore) UnpublishProject(ctx context.Context, projectID, userID string) error {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -652,14 +658,14 @@ func (s *PostgresStore) UnpublishProject(ctx context.Context, projectID, userID 
 		return err
 	}
 
+	// userID is reserved for audit log integration.
 	_ = userID
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET published_version_id=NULL, status='draft', published_at=NULL, updated_at=$2
-WHERE id=$1
-`, item.ID, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:        item.ID,
+		Status:    StatusDraft,
+		UpdatedAt: now,
+	}, "published_version_id", "status", "published_at", "updated_at"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -672,35 +678,15 @@ func (s *PostgresStore) ListProjectVersions(ctx context.Context, projectID strin
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.query(ctx, `
-SELECT id, content_item_id, version_number, title, summary, body_json, change_description, created_at, created_by
-FROM {{content_versions}}
-WHERE content_item_id=$1
-ORDER BY version_number DESC
-`, item.ID)
+	versionRows, err := s.listVersionRowsByContentID(ctx, item.ID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	versions := make([]ProjectVersionDTO, 0)
 	tagIDs := make([]string, 0)
 	versionSnapshots := map[string]projectVersionSnapshot{}
-	for rows.Next() {
-		var version versionRow
-		if scanErr := rows.Scan(
-			&version.ID,
-			&version.ContentItemID,
-			&version.VersionNumber,
-			&version.Title,
-			&version.Summary,
-			&version.BodyJSON,
-			&version.ChangeDescription,
-			&version.CreatedAt,
-			&version.CreatedBy,
-		); scanErr != nil {
-			return nil, scanErr
-		}
+	for _, version := range versionRows {
 		snapshot := decodeProjectSnapshot(version.BodyJSON)
 		versionSnapshots[version.ID] = snapshot
 		tagIDs = append(tagIDs, snapshot.TagIDs...)
@@ -712,18 +698,15 @@ ORDER BY version_number DESC
 			Slug:              deref(item.Slug, ""),
 			Content:           snapshot.Content,
 			Summary:           deref(version.Summary, ""),
-			PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
-			CoverImage:        cloneOptionalString(snapshot.CoverImage),
+			PublishedAt:       CloneOptionalString(snapshot.PublishedAt),
+			CoverImage:        CloneOptionalString(snapshot.CoverImage),
 			SortOrder:         snapshot.SortOrder,
 			Tags:              []TagDTO{},
 			Links:             snapshot.Links,
-			ChangeDescription: cloneOptionalString(version.ChangeDescription),
+			ChangeDescription: CloneOptionalString(version.ChangeDescription),
 			CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 			CreatedBy:         deref(version.CreatedBy, ""),
 		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	tagsByID, err := s.getTagsByIDs(ctx, uniqueStrings(tagIDs))
 	if err != nil {
@@ -772,12 +755,12 @@ func (s *PostgresStore) GetProjectVersionByID(ctx context.Context, versionID str
 		Slug:              deref(item.Slug, ""),
 		Content:           snapshot.Content,
 		Summary:           deref(version.Summary, ""),
-		PublishedAt:       cloneOptionalString(snapshot.PublishedAt),
-		CoverImage:        cloneOptionalString(snapshot.CoverImage),
+		PublishedAt:       CloneOptionalString(snapshot.PublishedAt),
+		CoverImage:        CloneOptionalString(snapshot.CoverImage),
 		SortOrder:         snapshot.SortOrder,
 		Tags:              tags,
 		Links:             snapshot.Links,
-		ChangeDescription: cloneOptionalString(version.ChangeDescription),
+		ChangeDescription: CloneOptionalString(version.ChangeDescription),
 		CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 		CreatedBy:         deref(version.CreatedBy, ""),
 	}, nil
@@ -786,17 +769,12 @@ func (s *PostgresStore) GetProjectVersionByID(ctx context.Context, versionID str
 func (s *PostgresStore) GetPublishedProjectVersionByID(ctx context.Context, versionID string) (ProjectVersionDTO, error) {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	var itemID string
-	err := s.queryRow(ctx, `
-SELECT id
-FROM {{content_items}}
-WHERE type='project' AND status='published' AND published_version_id=$1
-`, strings.TrimSpace(versionID)).Scan(&itemID)
+	exists, err := s.publishedItemExistsByVersion(ctx, "project", versionID)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ProjectVersionDTO{}, ErrNotFound()
-		}
 		return ProjectVersionDTO{}, err
+	}
+	if !exists {
+		return ProjectVersionDTO{}, ErrNotFound()
 	}
 	return s.GetProjectVersionByID(ctx, versionID)
 }
@@ -804,7 +782,7 @@ WHERE type='project' AND status='published' AND published_version_id=$1
 func (s *PostgresStore) RestoreProjectVersion(ctx context.Context, projectID string, versionNumber int, userID string) error {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
@@ -824,22 +802,40 @@ func (s *PostgresStore) RestoreProjectVersion(ctx context.Context, projectID str
 }
 
 func (s *PostgresStore) getProjectItemByID(ctx context.Context, id string) (contentItemRow, error) {
-	row := s.queryRow(ctx, `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE id=$1 AND type='project'
-`, strings.TrimSpace(id))
-	return scanContentItem(row)
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	var item contentItemModel
+	if err := s.db.NewSelect().
+		Model(&item).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("id = ?", strings.TrimSpace(id)).
+		Where("type = ?", ContentTypeProject).
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return contentItemRow{}, ErrNotFound()
+		}
+		return contentItemRow{}, err
+	}
+	return contentItemRowFromModel(item), nil
 }
 
 func (s *PostgresStore) getProjectItemByIDTx(ctx context.Context, tx bun.Tx, id string) (contentItemRow, error) {
-	row := s.txQueryRow(ctx, tx, `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE id=$1 AND type='project'
-FOR UPDATE
-`, strings.TrimSpace(id))
-	return scanContentItem(row)
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	var item contentItemModel
+	if err := tx.NewSelect().
+		Model(&item).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("id = ?", strings.TrimSpace(id)).
+		Where("type = ?", ContentTypeProject).
+		For("UPDATE").
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return contentItemRow{}, ErrNotFound()
+		}
+		return contentItemRow{}, err
+	}
+	return contentItemRowFromModel(item), nil
 }
 
 func (s *PostgresStore) hydrateProjects(ctx context.Context, items []contentItemRow, includeDraft bool) ([]ProjectDTO, error) {
@@ -858,33 +854,25 @@ func (s *PostgresStore) hydrateProjects(ctx context.Context, items []contentItem
 		SortOrder int
 		Links     []ProjectLinkDTO
 	}{}
-	rows, err := s.query(ctx, `
-SELECT content_item_id, sort_order, links
-FROM {{project_contents}}
-WHERE content_item_id = ANY($1)
-`, contentIDs)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("project_contents")
+	rows := make([]projectContentModel, 0, len(contentIDs))
+	if err := s.db.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("content_item_id", "sort_order", "links").
+		Where("content_item_id IN (?)", bun.In(contentIDs)).
+		Scan(ctx); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var contentID string
-		var sortOrder int
-		var linksJSON []byte
-		if scanErr := rows.Scan(&contentID, &sortOrder, &linksJSON); scanErr != nil {
-			return nil, scanErr
-		}
+	for _, row := range rows {
 		links := []ProjectLinkDTO{}
-		if err := jsonUnmarshalLinks(linksJSON, &links); err != nil {
+		if err := jsonUnmarshalLinks(row.Links, &links); err != nil {
 			return nil, err
 		}
-		projectContents[contentID] = struct {
+		projectContents[row.ContentItemID] = struct {
 			SortOrder int
 			Links     []ProjectLinkDTO
-		}{SortOrder: sortOrder, Links: normalizeProjectLinksForSnapshot(links, contentID)}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+		}{SortOrder: row.SortOrder, Links: normalizeProjectLinksForSnapshot(links, row.ContentItemID)}
 	}
 
 	owner := s.authorDTO(ctx)
@@ -962,13 +950,13 @@ WHERE content_item_id = ANY($1)
 		if summary == "" && includeDraft {
 			summary = strings.TrimSpace(deref(item.Summary, ""))
 		}
-		coverImage := cloneOptionalString(item.CoverImage)
+		coverImage := CloneOptionalString(item.CoverImage)
 		if !includeDraft {
-			coverImage = cloneOptionalString(snapshot.CoverImage)
+			coverImage = CloneOptionalString(snapshot.CoverImage)
 			currentVersionID := strings.TrimSpace(deref(item.CurrentVersionID, ""))
 			publishedVersionID := strings.TrimSpace(deref(item.PublishedVersionID, ""))
 			if coverImage == nil && currentVersionID != "" && currentVersionID == publishedVersionID {
-				coverImage = cloneOptionalString(item.CoverImage)
+				coverImage = CloneOptionalString(item.CoverImage)
 			}
 		}
 		result = append(result, ProjectDTO{
@@ -1013,7 +1001,7 @@ func (s *PostgresStore) createProjectVersionTx(ctx context.Context, tx bun.Tx, p
 	}
 	snapshot := decodeProjectSnapshot(currentVersion.BodyJSON)
 	snapshot.Content = content
-	snapshot.CoverImage = cloneOptionalString(item.CoverImage)
+	snapshot.CoverImage = CloneOptionalString(item.CoverImage)
 	snapshot.PublishedAt = toRFC3339Ptr(item.PublishedAt)
 	currentTagIDs, tagErr := s.listTagIDsForContentTx(ctx, tx, item.ID)
 	if tagErr == nil {
@@ -1023,36 +1011,45 @@ func (s *PostgresStore) createProjectVersionTx(ctx context.Context, tx bun.Tx, p
 		snapshot.Links = normalizeProjectLinksForSnapshot(links, item.ID)
 	}
 	if snapshot.SortOrder == 0 {
-		_ = s.txQueryRow(ctx, tx, `SELECT sort_order FROM {{project_contents}} WHERE content_item_id=$1`, item.ID).Scan(&snapshot.SortOrder)
+		if sortOrder, ok, sortErr := s.getProjectSortOrderTx(ctx, tx, item.ID); sortErr != nil {
+			return "", sortErr
+		} else if ok {
+			snapshot.SortOrder = sortOrder
+		}
 	}
 	bodyJSON, err := encodeProjectSnapshot(snapshot)
 	if err != nil {
 		return "", err
 	}
-	var nextVersionNumber int
-	if err := s.txQueryRow(ctx, tx, `
-SELECT COALESCE(MAX(version_number), 0) + 1
-FROM {{content_versions}}
-WHERE content_item_id=$1
-`, item.ID).Scan(&nextVersionNumber); err != nil {
+	nextVersionNumber, err := s.nextVersionNumberTx(ctx, tx, item.ID)
+	if err != nil {
 		return "", err
 	}
 	versionID := internalid.NewPersistentID()
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,$3,'draft','json',$4,$5,$6,$7,$8,$9)
-`, versionID, item.ID, nextVersionNumber, title, summary, bodyJSON, normalizeOptionalString(strPtr(actorID)), normalizeOptionalString(changeDescription), now)
-	if err != nil {
+	if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+		ID:                versionID,
+		ContentItemID:     item.ID,
+		VersionNumber:     nextVersionNumber,
+		SnapshotStatus:    StatusDraft,
+		BodyFormat:        BodyFormatJSON,
+		Title:             title,
+		Summary:           strPtr(summary),
+		BodyJSON:          bodyJSON,
+		CreatedBy:         CloneOptionalString(strPtr(actorID)),
+		ChangeDescription: CloneOptionalString(changeDescription),
+		CreatedAt:         now,
+	}); err != nil {
 		return "", err
 	}
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title=$2, summary=$3, current_version_id=$4, status=$5, updated_at=$6
-WHERE id=$1
-`, item.ID, title, summary, versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               item.ID,
+		Title:            title,
+		Summary:          strPtr(summary),
+		CurrentVersionID: strPtr(versionID),
+		Status:           statusFromPublishedVersion(item.PublishedVersionID),
+		UpdatedAt:        now,
+	}, "title", "summary", "current_version_id", "status", "updated_at"); err != nil {
 		return "", err
 	}
 	return versionID, nil
@@ -1061,21 +1058,18 @@ WHERE id=$1
 func (s *PostgresStore) applyProjectVersionSnapshotTx(ctx context.Context, tx bun.Tx, item contentItemRow, version versionRow, title string, summary string) error {
 	snapshot := decodeProjectSnapshot(version.BodyJSON)
 	now := time.Now().UTC()
-	_, err := s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title=$2, summary=$3, current_version_id=$4, status=$5, cover_image=$6, updated_at=$7
-WHERE id=$1
-`, item.ID, strings.TrimSpace(title), strings.TrimSpace(summary), version.ID, statusFromPublishedVersion(item.PublishedVersionID), snapshot.CoverImage, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               item.ID,
+		Title:            strings.TrimSpace(title),
+		Summary:          strPtr(strings.TrimSpace(summary)),
+		CurrentVersionID: strPtr(version.ID),
+		Status:           statusFromPublishedVersion(item.PublishedVersionID),
+		CoverImage:       snapshot.CoverImage,
+		UpdatedAt:        now,
+	}, "title", "summary", "current_version_id", "status", "cover_image", "updated_at"); err != nil {
 		return err
 	}
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{project_contents}} (content_item_id, sort_order, links)
-VALUES ($1,$2,$3)
-ON CONFLICT (content_item_id)
-DO UPDATE SET sort_order = EXCLUDED.sort_order, links = EXCLUDED.links
-`, item.ID, snapshot.SortOrder, snapshot.Links)
-	if err != nil {
+	if err := s.upsertProjectContentTx(ctx, tx, item.ID, snapshot.SortOrder, snapshot.Links); err != nil {
 		return err
 	}
 	if err := s.replaceContentTags(ctx, tx, item.ID, snapshot.TagIDs); err != nil {
@@ -1108,7 +1102,7 @@ func normalizeProjectLinksForSnapshot(links []ProjectLinkDTO, projectID string) 
 			ProjectID: projectID,
 			Label:     label,
 			URL:       linkURL,
-			LinkType:  normalizeOptionalString(link.LinkType),
+			LinkType:  CloneOptionalString(link.LinkType),
 			SortOrder: sortOrder,
 		})
 	}
@@ -1133,19 +1127,16 @@ func sanitizeProjectLinkURL(raw string) string {
 		return ""
 	}
 	switch strings.ToLower(parsed.Scheme) {
-	case "http", "https", "mailto", "tel":
+	case "http", "https":
+		if strings.TrimSpace(parsed.Host) == "" {
+			return ""
+		}
+		return parsed.String()
+	case "mailto", "tel":
 		return parsed.String()
 	default:
 		return ""
 	}
-}
-
-func strPtr(value string) *string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
 }
 
 func jsonUnmarshalLinks(raw []byte, out *[]ProjectLinkDTO) error {

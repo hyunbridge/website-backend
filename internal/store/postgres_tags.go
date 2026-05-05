@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"strings"
 	"time"
 
@@ -14,22 +12,19 @@ import (
 func (s *PostgresStore) ListTags(ctx context.Context) []TagDTO {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	rows, err := s.query(ctx, `SELECT id, name, slug FROM {{content_tags}} ORDER BY name ASC, slug ASC`)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("content_tags")
+	rows := make([]contentTagModel, 0)
+	if err := s.db.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "name", "slug").
+		OrderExpr("name ASC, slug ASC").
+		Scan(ctx); err != nil {
 		return []TagDTO{}
 	}
-	defer rows.Close()
-
-	items := make([]TagDTO, 0)
-	for rows.Next() {
-		var item TagDTO
-		if scanErr := rows.Scan(&item.ID, &item.Name, &item.Slug); scanErr != nil {
-			return []TagDTO{}
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		return []TagDTO{}
+	items := make([]TagDTO, 0, len(rows))
+	for _, row := range rows {
+		items = append(items, TagDTO{ID: row.ID, Name: row.Name, Slug: row.Slug})
 	}
 	return items
 }
@@ -51,11 +46,18 @@ func (s *PostgresStore) CreateTag(ctx context.Context, name, slug string) (persi
 		Name: name,
 		Slug: slug,
 	}
-	_, err = s.exec(ctx, `
-INSERT INTO {{content_tags}} (id, name, slug, created_at)
-VALUES ($1,$2,$3,$4)
-`, item.ID, item.Name, item.Slug, time.Now().UTC())
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("content_tags")
+	row := contentTagModel{
+		ID:        item.ID,
+		Name:      item.Name,
+		Slug:      item.Slug,
+		CreatedAt: time.Now().UTC(),
+	}
+	if _, err := s.db.NewInsert().
+		Model(&row).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "name", "slug", "created_at").
+		Exec(ctx); err != nil {
 		return persistedTag{}, err
 	}
 	return item, nil
@@ -72,11 +74,14 @@ func (s *PostgresStore) UpdateTag(ctx context.Context, id, name, slug string) (p
 	if err != nil {
 		return persistedTag{}, err
 	}
-	commandTag, err := s.exec(ctx, `
-UPDATE {{content_tags}}
-SET name=$2, slug=$3
-WHERE id=$1
-`, strings.TrimSpace(id), name, slug)
+	tableExpr, tableArgs := s.modelTableExpr("content_tags")
+	row := contentTagModel{Name: name, Slug: slug}
+	commandTag, err := s.db.NewUpdate().
+		Model(&row).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("name", "slug").
+		Where("id = ?", strings.TrimSpace(id)).
+		Exec(ctx)
 	if err != nil {
 		return persistedTag{}, err
 	}
@@ -97,7 +102,12 @@ WHERE id=$1
 func (s *PostgresStore) DeleteTag(ctx context.Context, id string) error {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	commandTag, err := s.exec(ctx, `DELETE FROM {{content_tags}} WHERE id=$1`, strings.TrimSpace(id))
+	tableExpr, tableArgs := s.modelTableExpr("content_tags")
+	commandTag, err := s.db.NewDelete().
+		Model((*contentTagModel)(nil)).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Where("id = ?", strings.TrimSpace(id)).
+		Exec(ctx)
 	if err != nil {
 		return err
 	}
@@ -115,29 +125,31 @@ func (s *PostgresStore) getTagsByContentID(ctx context.Context, contentIDs []str
 	if len(contentIDs) == 0 {
 		return map[string][]TagDTO{}, nil
 	}
-	rows, err := s.query(ctx, `
-SELECT cit.content_item_id, t.id, t.name, t.slug
-FROM {{content_item_tags}} cit
-JOIN {{content_tags}} t ON t.id = cit.tag_id
-WHERE cit.content_item_id = ANY($1)
-ORDER BY t.name ASC, t.slug ASC
-`, contentIDs)
-	if err != nil {
+	var rows []struct {
+		ContentItemID string `bun:"content_item_id"`
+		ID            string `bun:"id"`
+		Name          string `bun:"name"`
+		Slug          string `bun:"slug"`
+	}
+	if err := s.db.NewSelect().
+		TableExpr("? AS cit", s.tableIdent("content_item_tags")).
+		ColumnExpr("cit.content_item_id").
+		ColumnExpr("t.id").
+		ColumnExpr("t.name").
+		ColumnExpr("t.slug").
+		Join("JOIN ? AS t ON t.id = cit.tag_id", s.tableIdent("content_tags")).
+		Where("cit.content_item_id IN (?)", bun.In(contentIDs)).
+		OrderExpr("t.name ASC, t.slug ASC").
+		Scan(ctx, &rows); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	grouped := make(map[string][]TagDTO, len(contentIDs))
-	for rows.Next() {
-		var contentID string
-		var tag TagDTO
-		if scanErr := rows.Scan(&contentID, &tag.ID, &tag.Name, &tag.Slug); scanErr != nil {
-			return nil, scanErr
-		}
-		grouped[contentID] = append(grouped[contentID], tag)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, row := range rows {
+		grouped[row.ContentItemID] = append(grouped[row.ContentItemID], TagDTO{
+			ID:   row.ID,
+			Name: row.Name,
+			Slug: row.Slug,
+		})
 	}
 	return grouped, nil
 }
@@ -146,110 +158,54 @@ func (s *PostgresStore) getTagsByIDs(ctx context.Context, tagIDs []string) (map[
 	if len(tagIDs) == 0 {
 		return map[string]TagDTO{}, nil
 	}
-	rows, err := s.query(ctx, `
-SELECT id, name, slug
-FROM {{content_tags}}
-WHERE id = ANY($1)
-`, tagIDs)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("content_tags")
+	rows := make([]contentTagModel, 0, len(tagIDs))
+	if err := s.db.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "name", "slug").
+		Where("id IN (?)", bun.In(tagIDs)).
+		Scan(ctx); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
 	result := make(map[string]TagDTO, len(tagIDs))
-	for rows.Next() {
-		var tag TagDTO
-		if scanErr := rows.Scan(&tag.ID, &tag.Name, &tag.Slug); scanErr != nil {
-			return nil, scanErr
-		}
-		result[tag.ID] = tag
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
+	for _, row := range rows {
+		result[row.ID] = TagDTO{ID: row.ID, Name: row.Name, Slug: row.Slug}
 	}
 	return result, nil
 }
 
 func (s *PostgresStore) replaceContentTags(ctx context.Context, tx bun.Tx, contentItemID string, tagIDs []string) error {
-	if _, err := s.txExec(ctx, tx, `DELETE FROM {{content_item_tags}} WHERE content_item_id=$1`, contentItemID); err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("content_item_tags")
+	if _, err := tx.NewDelete().
+		Model((*contentItemTagModel)(nil)).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Where("content_item_id = ?", contentItemID).
+		Exec(ctx); err != nil {
 		return err
 	}
 	if len(tagIDs) == 0 {
 		return nil
 	}
+	rows := make([]contentItemTagModel, 0, len(tagIDs))
+	now := time.Now().UTC()
 	for _, tagID := range uniqueStrings(tagIDs) {
 		if strings.TrimSpace(tagID) == "" {
 			continue
 		}
-		if _, err := s.txExec(ctx, tx, `
-INSERT INTO {{content_item_tags}} (content_item_id, tag_id, created_at)
-VALUES ($1,$2,$3)
-`, contentItemID, strings.TrimSpace(tagID), time.Now().UTC()); err != nil {
-			return err
-		}
+		rows = append(rows, contentItemTagModel{
+			ContentItemID: contentItemID,
+			TagID:         strings.TrimSpace(tagID),
+			CreatedAt:     now,
+		})
 	}
-	return nil
-}
-
-func uniqueStrings(values []string) []string {
-	seen := make(map[string]struct{}, len(values))
-	result := make([]string, 0, len(values))
-	for _, value := range values {
-		trimmed := strings.TrimSpace(value)
-		if trimmed == "" {
-			continue
-		}
-		if _, ok := seen[trimmed]; ok {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		result = append(result, trimmed)
+	if len(rows) == 0 {
+		return nil
 	}
-	return result
-}
-
-func scanContentItem(row rowScanner) (contentItemRow, error) {
-	var item contentItemRow
-	if err := row.Scan(
-		&item.ID,
-		&item.Type,
-		&item.OwnerID,
-		&item.Slug,
-		&item.Title,
-		&item.Summary,
-		&item.CoverImage,
-		&item.Status,
-		&item.PublishedAt,
-		&item.CurrentVersionID,
-		&item.PublishedVersionID,
-		&item.CreatedAt,
-		&item.UpdatedAt,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return contentItemRow{}, ErrNotFound()
-		}
-		return contentItemRow{}, err
-	}
-	return item, nil
-}
-
-func scanVersionRow(row rowScanner) (versionRow, error) {
-	var version versionRow
-	if err := row.Scan(
-		&version.ID,
-		&version.ContentItemID,
-		&version.VersionNumber,
-		&version.Title,
-		&version.Summary,
-		&version.BodyJSON,
-		&version.ChangeDescription,
-		&version.CreatedAt,
-		&version.CreatedBy,
-	); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return versionRow{}, ErrNotFound()
-		}
-		return versionRow{}, err
-	}
-	return version, nil
+	_, err := tx.NewInsert().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("content_item_id", "tag_id", "created_at").
+		Exec(ctx)
+	return err
 }

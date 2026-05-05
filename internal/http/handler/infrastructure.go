@@ -89,10 +89,13 @@ func (h InfrastructureHandler) CompleteAssetUpload(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || strings.TrimSpace(req.ObjectKey) == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	objectKey := normalizeObjectKey(req.ObjectKey)
 	expectedPrefix, err := expectedAssetObjectKeyPrefix(c, req.ResourceType, req.ResourceID)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+	}
+	objectKey, err := validateAssetObjectKey(req.ObjectKey)
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_object_key"})
 	}
 	if !strings.HasPrefix(objectKey, expectedPrefix) {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_object_key"})
@@ -143,7 +146,7 @@ func (h InfrastructureHandler) DeleteObjects(c echo.Context) error {
 	}
 	safeKeys, err := h.filterAllowedDeleteKeys(c, req.Keys)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_validate_keys"})
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_keys"})
 	}
 	if len(safeKeys) == 0 {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_keys"})
@@ -162,7 +165,7 @@ func (h InfrastructureHandler) VerifyProtectedEmail(c echo.Context) error {
 	if err := c.Bind(&req); err != nil || req.Token == "" {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	if err := verifyTurnstile(h.cfg, req.Token, c.RealIP()); err != nil {
+	if err := verifyTurnstile(c.Request().Context(), h.cfg, req.Token, c.RealIP()); err != nil {
 		return c.JSON(http.StatusUnauthorized, map[string]string{"error": "captcha_verification_failed"})
 	}
 	token, err := h.issueProtectedEmailToken()
@@ -311,18 +314,49 @@ func normalizeContentType(value string) string {
 
 func tokenFromAuthorization(c echo.Context) string {
 	authHeader := strings.TrimSpace(c.Request().Header.Get(echo.HeaderAuthorization))
-	if len(authHeader) >= 7 && strings.EqualFold(authHeader[:7], "Bearer ") {
-		token := strings.TrimSpace(authHeader[7:])
-		if token != "" {
-			return token
-		}
+	if authHeader == "" {
+		return ""
 	}
-
-	return ""
+	scheme, token, ok := strings.Cut(authHeader, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	if token == "" || token != strings.TrimSpace(token) || strings.ContainsAny(token, " \t\r\n") {
+		return ""
+	}
+	return token
 }
 
 func normalizeObjectKey(value string) string {
 	return strings.TrimPrefix(strings.TrimSpace(value), "/")
+}
+
+func validateAssetObjectKey(value string) (string, error) {
+	normalized := normalizeObjectKey(value)
+	if normalized == "" {
+		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+	}
+	if strings.ContainsRune(normalized, '\\') {
+		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+	}
+	for _, r := range normalized {
+		if r < 32 || r == 127 {
+			return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+		}
+	}
+	parts := strings.Split(normalized, "/")
+	if len(parts) != 3 {
+		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+		}
+	}
+	if parts[0] != "assets" && parts[0] != "avatars" {
+		return "", echo.NewHTTPError(http.StatusBadRequest, "invalid_object_key")
+	}
+	return normalized, nil
 }
 
 func normalizeResourceID(value string) (string, error) {
@@ -379,9 +413,9 @@ func (h InfrastructureHandler) filterAllowedDeleteKeys(c echo.Context, keys []st
 		}
 	}
 	for _, key := range keys {
-		normalized := normalizeObjectKey(key)
-		if normalized == "" {
-			continue
+		normalized, err := validateAssetObjectKey(key)
+		if err != nil {
+			return nil, err
 		}
 		if strings.HasPrefix(normalized, "assets/") {
 			if h.assets == nil {
@@ -398,8 +432,6 @@ func (h InfrastructureHandler) filterAllowedDeleteKeys(c echo.Context, keys []st
 			if actorAvatarPrefix == "" || !strings.HasPrefix(normalized, actorAvatarPrefix) {
 				continue
 			}
-		} else {
-			continue
 		}
 		if _, exists := seen[normalized]; exists {
 			continue

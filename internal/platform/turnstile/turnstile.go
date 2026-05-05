@@ -1,6 +1,7 @@
 package turnstile
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,12 +18,15 @@ type verificationResponse struct {
 
 var turnstileHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
-func Verify(secret, token string, remoteIP string) error {
+func Verify(ctx context.Context, secret, token string, remoteIP string) error {
 	if secret == "" {
 		return fmt.Errorf("turnstile secret is not configured")
 	}
 	if token == "" {
 		return fmt.Errorf("turnstile token is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	values := url.Values{}
@@ -32,11 +36,19 @@ func Verify(secret, token string, remoteIP string) error {
 		values.Set("remoteip", strings.TrimSpace(remoteIP))
 	}
 
-	resp, err := turnstileHTTPClient.Post(
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
 		"https://challenges.cloudflare.com/turnstile/v0/siteverify",
-		"application/x-www-form-urlencoded",
 		strings.NewReader(values.Encode()),
 	)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := turnstileHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}

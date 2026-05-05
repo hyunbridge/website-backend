@@ -19,6 +19,8 @@ import (
 
 var objectStorageHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
+const maxDeleteObjectsBatch = 1000
+
 type Client struct {
 	cfg           config.Config
 	client        *s3.Client
@@ -135,23 +137,26 @@ func (c Client) DeleteObjects(ctx context.Context, keys []string) error {
 		return nil
 	}
 
-	result, err := c.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-		Bucket: aws.String(c.cfg.S3Bucket),
-		Delete: &types.Delete{
-			Objects: objects,
-			Quiet:   aws.Bool(true),
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if len(result.Errors) > 0 {
-		first := result.Errors[0]
-		return fmt.Errorf(
-			"delete object failed for %s: %s",
-			aws.ToString(first.Key),
-			aws.ToString(first.Message),
-		)
+	for start := 0; start < len(objects); start += maxDeleteObjectsBatch {
+		end := min(start+maxDeleteObjectsBatch, len(objects))
+		result, err := c.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+			Bucket: aws.String(c.cfg.S3Bucket),
+			Delete: &types.Delete{
+				Objects: objects[start:end],
+				Quiet:   aws.Bool(true),
+			},
+		})
+		if err != nil {
+			return err
+		}
+		if len(result.Errors) > 0 {
+			first := result.Errors[0]
+			return fmt.Errorf(
+				"delete object failed for %s: %s",
+				aws.ToString(first.Key),
+				aws.ToString(first.Message),
+			)
+		}
 	}
 
 	return nil

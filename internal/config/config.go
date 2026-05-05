@@ -45,7 +45,6 @@ type Config struct {
 	ProtectedEmailTokenAudience string
 	ProtectedEmailTokenTTL      time.Duration
 	TurnstileSecret             string
-	AssetGCSecret               string
 	AssetGCInterval             time.Duration
 	AssetGCBatchSize            int
 	AssetGCMaxAttempts          int
@@ -86,7 +85,6 @@ func Load() Config {
 		ProtectedEmailTokenAudience: getEnv("PROTECTED_EMAIL_TOKEN_AUDIENCE", "protected-email"),
 		ProtectedEmailTokenTTL:      getDurationEnv("PROTECTED_EMAIL_TOKEN_TTL", 30*time.Minute),
 		TurnstileSecret:             getEnv("TURNSTILE_SECRET", ""),
-		AssetGCSecret:               getEnv("ASSET_GC_SECRET", ""),
 		AssetGCInterval:             getDurationEnv("ASSET_GC_INTERVAL", 1*time.Minute),
 		AssetGCBatchSize:            getIntEnv("ASSET_GC_BATCH_SIZE", 50),
 		AssetGCMaxAttempts:          getIntEnv("ASSET_GC_MAX_ATTEMPTS", 20),
@@ -115,6 +113,12 @@ func (cfg Config) ValidateForServer() error {
 	if cfg.ProtectedEmailTokenTTL <= 0 {
 		return fmt.Errorf("PROTECTED_EMAIL_TOKEN_TTL must be greater than 0")
 	}
+	if strings.TrimSpace(cfg.JWTSecret) == "" {
+		return fmt.Errorf("JWT_SECRET is required")
+	}
+	if strings.TrimSpace(cfg.ProtectedEmail) != "" && strings.TrimSpace(cfg.ProtectedEmailTokenSecret) == "" {
+		return fmt.Errorf("PROTECTED_EMAIL_TOKEN_SECRET is required")
+	}
 	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
 		if err := validateRequiredSecret("JWT_SECRET", cfg.JWTSecret, minProductionSecretLength, "change-me"); err != nil {
 			return err
@@ -127,7 +131,7 @@ func (cfg Config) ValidateForServer() error {
 				return err
 			}
 		}
-		if cfg.ProtectedEmail != "" {
+		if strings.TrimSpace(cfg.ProtectedEmail) != "" {
 			if err := validateRequiredSecret("PROTECTED_EMAIL_TOKEN_SECRET", cfg.ProtectedEmailTokenSecret, minProductionSecretLength, "change-me-protected-email"); err != nil {
 				return err
 			}
@@ -296,11 +300,13 @@ func validateCORSOrigins(origins []string, production bool) error {
 	if len(origins) == 0 {
 		return fmt.Errorf("CORS_ALLOWED_ORIGINS must include at least one origin")
 	}
+	validOrigins := 0
 	for _, origin := range origins {
 		trimmed := strings.TrimSpace(origin)
 		if trimmed == "" {
 			continue
 		}
+		validOrigins++
 		if trimmed == "*" {
 			if production {
 				return fmt.Errorf("CORS_ALLOWED_ORIGINS must not contain wildcard (*) in production")
@@ -324,6 +330,9 @@ func validateCORSOrigins(origins []string, production bool) error {
 		if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
 			return fmt.Errorf("invalid CORS origin %q: origin must not include path, query, or fragment", origin)
 		}
+	}
+	if validOrigins == 0 {
+		return fmt.Errorf("CORS_ALLOWED_ORIGINS must include at least one origin")
 	}
 	return nil
 }

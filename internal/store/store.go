@@ -1,10 +1,12 @@
+// Package store defines the persistence layer interfaces and the PostgreSQL
+// implementation for the website backend. It uses Bun ORM for database
+// operations and provides content management, authentication, asset tracking,
+// and publish-state snapshot capabilities.
 package store
 
 import (
 	"context"
-	"errors"
-
-	"github.com/hyunbridge/website/backend/internal/domain"
+	"time"
 )
 
 type AdminProfile struct {
@@ -16,8 +18,22 @@ type AdminProfile struct {
 }
 
 type AdminAuthStore interface {
-	AuthenticateAdmin(ctx context.Context, email, password string) bool
-	GetAdminProfile(ctx context.Context) AdminProfile
+	AuthenticateAdmin(ctx context.Context, email, password string) (AdminProfile, bool)
+}
+
+type RefreshTokenStore interface {
+	CreateRefreshToken(ctx context.Context, adminID, tokenHash string, expiresAt time.Time) error
+	FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshTokenRecord, error)
+	RevokeRefreshToken(ctx context.Context, adminID, tokenHash string) error
+	RevokeAllRefreshTokens(ctx context.Context, adminID string) error
+}
+
+type RefreshTokenRecord struct {
+	ID        string
+	AdminID   string
+	TokenHash string
+	ExpiresAt time.Time
+	Revoked   bool
 }
 
 type AdminProfileStore interface {
@@ -62,7 +78,6 @@ type PublishedContentStore interface {
 }
 
 type HomeAdminStore interface {
-	GetHome() domain.HomePayload
 	GetHomeDocument(ctx context.Context) HomeDocumentDTO
 	GetHomeVersionByID(ctx context.Context, versionID string) (HomeVersionDTO, error)
 	GetPublishedHomeDocument(ctx context.Context) (HomeDocumentDTO, error)
@@ -79,6 +94,7 @@ type HomeAdminStore interface {
 type EditorialAdminStore interface {
 	ListPostDTOs(ctx context.Context, includeDraft bool) ([]PostDTO, error)
 	ListPostDTOsFiltered(ctx context.Context, includeDraft bool, page int, pageSize int, tagID string) ([]PostDTO, error)
+	CountPosts(ctx context.Context, includeDraft bool) (int, error)
 	GetPostDTOByID(ctx context.Context, id string) (PostDTO, error)
 	GetPostDTOBySlug(ctx context.Context, slug string, includeDraft bool) (PostDTO, error)
 	CreatePost(ctx context.Context, authorID, title, slug, summary string) (persistedPost, error)
@@ -96,6 +112,7 @@ type EditorialAdminStore interface {
 	RestorePostVersion(ctx context.Context, postID string, versionNumber int, userID string) error
 
 	ListProjectDTOs(ctx context.Context, includeDraft bool) ([]ProjectDTO, error)
+	CountProjects(ctx context.Context, includeDraft bool) (int, error)
 	GetProjectDTOByID(ctx context.Context, id string) (ProjectDTO, error)
 	GetProjectDTOBySlug(ctx context.Context, slug string, includeDraft bool) (ProjectDTO, error)
 	CreateProject(ctx context.Context, ownerID, title, slug, summary string) (persistedProject, error)
@@ -127,27 +144,7 @@ type PublishStateStore interface {
 type WorkspaceStore interface {
 	AdminAuthStore
 	AdminProfileStore
+	RefreshTokenStore
 	HomeAdminStore
 	EditorialAdminStore
-}
-
-var (
-	errBootstrapRequired           = errors.New("store bootstrap is required")
-	errBootstrapAlreadyInitialized = errors.New("store is already initialized")
-)
-
-func ErrBootstrapRequired() error {
-	return errBootstrapRequired
-}
-
-func IsBootstrapRequired(err error) bool {
-	return errors.Is(err, errBootstrapRequired)
-}
-
-func ErrBootstrapAlreadyInitialized() error {
-	return errBootstrapAlreadyInitialized
-}
-
-func IsBootstrapAlreadyInitialized(err error) bool {
-	return errors.Is(err, errBootstrapAlreadyInitialized)
 }

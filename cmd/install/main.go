@@ -29,12 +29,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "read admin password from stdin: %v\n", err)
 			os.Exit(1)
 		}
-		adminPassword = strings.TrimSpace(string(passwordBytes))
+		adminPassword = strings.TrimRight(string(passwordBytes), "\r\n")
 	}
 
 	adminEmail = strings.TrimSpace(adminEmail)
-	adminPassword = strings.TrimSpace(adminPassword)
-	if adminEmail == "" || adminPassword == "" {
+	if adminEmail == "" || strings.TrimSpace(adminPassword) == "" {
 		fmt.Fprintln(os.Stderr, "install requires -admin-email and either -admin-password or -admin-password-stdin")
 		os.Exit(2)
 	}

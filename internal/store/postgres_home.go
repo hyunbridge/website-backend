@@ -2,20 +2,16 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/hyunbridge/website/backend/internal/domain"
 	internalid "github.com/hyunbridge/website/backend/internal/id"
 	"github.com/uptrace/bun"
 )
-
-func (s *PostgresStore) GetHome() domain.HomePayload {
-	return domain.HomePayload{}
-}
 
 func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
@@ -25,7 +21,7 @@ func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
 		return HomeDocumentDTO{
 			ID:                 "",
 			OwnerID:            "",
-			Status:             "draft",
+			Status:             StatusDraft,
 			UpdatedAt:          nil,
 			PublishedAt:        nil,
 			CurrentVersionID:   nil,
@@ -110,7 +106,7 @@ func (s *PostgresStore) SaveHomeDraft(ctx context.Context, userID string, data m
 
 	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
@@ -125,33 +121,50 @@ func (s *PostgresStore) SaveHomeDraft(ctx context.Context, userID string, data m
 		itemID := internalid.NewPersistentID()
 		versionID := internalid.NewPersistentID()
 		summary := homeSummary(data)
-		_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_items}} (
-  id, type, owner_id, slug, title, summary, status, published_at, current_version_id, published_version_id, source, created_at, updated_at
-) VALUES ($1,'page',NULL,$2,$3,$4,'published',$5,NULL,NULL,'postgres',$5,$6)
-`, itemID, homePageSlug, "Homepage", summary, now, now)
+		if err := s.insertContentItemTx(ctx, tx, contentItemModel{
+			ID:          itemID,
+			Type:        ContentTypePage,
+			Slug:        strPtr(homePageSlug),
+			Title:       "Homepage",
+			Summary:     strPtr(summary),
+			Status:      StatusPublished,
+			PublishedAt: &now,
+			Source:      ContentSourcePostgres,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return HomeDocumentDTO{}, err
+		}
+		if err := s.upsertPageContentTx(ctx, tx, itemID); err != nil {
+			return HomeDocumentDTO{}, err
+		}
+		payload, err := marshalHomeJSON(data)
 		if err != nil {
 			return HomeDocumentDTO{}, err
 		}
-		_, err = s.txExec(ctx, tx, `
-INSERT INTO {{page_contents}} (content_item_id, is_singleton)
-VALUES ($1, true)
-ON CONFLICT (content_item_id) DO NOTHING
-`, itemID)
-		if err != nil {
+		if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+			ID:                versionID,
+			ContentItemID:     itemID,
+			VersionNumber:     1,
+			SnapshotStatus:    SnapshotStatusDraft,
+			BodyFormat:        BodyFormatJSON,
+			Title:             "Homepage",
+			Summary:           strPtr(summary),
+			BodyJSON:          payload,
+			CreatedBy:         normalizeOptionalString(strPtr(userID)),
+			ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+			CreatedAt:         now,
+		}); err != nil {
 			return HomeDocumentDTO{}, err
 		}
-		payload := mustMarshalJSON(data)
-		_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,1,'draft','json','Homepage',$3,$4,$5,$6,$7)
-`, versionID, itemID, summary, payload, normalizeOptionalString(strPtr(userID)), normalizeOptionalString(strPtr(changeDescription)), now)
-		if err != nil {
-			return HomeDocumentDTO{}, err
-		}
-		_, err = s.txExec(ctx, tx, `UPDATE {{content_items}} SET current_version_id=$2, published_version_id=$2, status='published', published_at=$3, updated_at=$3 WHERE id=$1`, itemID, versionID, now)
-		if err != nil {
+		if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+			ID:                 itemID,
+			CurrentVersionID:   strPtr(versionID),
+			PublishedVersionID: strPtr(versionID),
+			Status:             StatusPublished,
+			PublishedAt:        &now,
+			UpdatedAt:          now,
+		}, "current_version_id", "published_version_id", "status", "published_at", "updated_at"); err != nil {
 			return HomeDocumentDTO{}, err
 		}
 		item, err = s.getHomeItemTx(ctx, tx)
@@ -164,46 +177,62 @@ INSERT INTO {{content_versions}} (
 		isCurrentPublished := currentVersionID != "" && currentVersionID == publishedVersionID
 		shouldCreateNewVersion := currentVersionID == "" || isCurrentPublished || forceNewVersion
 		if shouldCreateNewVersion {
-			var nextVersionNumber int
-			if err := s.txQueryRow(ctx, tx, `SELECT COALESCE(MAX(version_number), 0) + 1 FROM {{content_versions}} WHERE content_item_id=$1`, item.ID).Scan(&nextVersionNumber); err != nil {
+			nextVersionNumber, err := s.nextVersionNumberTx(ctx, tx, item.ID)
+			if err != nil {
 				return HomeDocumentDTO{}, err
 			}
 			versionID := internalid.NewPersistentID()
-			payload := mustMarshalJSON(data)
-			summary := homeSummary(data)
-			_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,$3,'draft','json','Homepage',$4,$5,$6,$7,$8)
-`, versionID, item.ID, nextVersionNumber, summary, payload, normalizeOptionalString(strPtr(userID)), normalizeOptionalString(strPtr(changeDescription)), now)
+			payload, err := marshalHomeJSON(data)
 			if err != nil {
 				return HomeDocumentDTO{}, err
 			}
-			_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title='Homepage', summary=$2, current_version_id=$3, status=$4, updated_at=$5
-WHERE id=$1
-`, item.ID, summary, versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
-			if err != nil {
+			summary := homeSummary(data)
+			if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+				ID:                versionID,
+				ContentItemID:     item.ID,
+				VersionNumber:     nextVersionNumber,
+				SnapshotStatus:    StatusDraft,
+				BodyFormat:        BodyFormatJSON,
+				Title:             "Homepage",
+				Summary:           strPtr(summary),
+				BodyJSON:          payload,
+				CreatedBy:         normalizeOptionalString(strPtr(userID)),
+				ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+				CreatedAt:         now,
+			}); err != nil {
+				return HomeDocumentDTO{}, err
+			}
+			if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+				ID:               item.ID,
+				Title:            "Homepage",
+				Summary:          strPtr(summary),
+				CurrentVersionID: strPtr(versionID),
+				Status:           statusFromPublishedVersion(item.PublishedVersionID),
+				UpdatedAt:        now,
+			}, "title", "summary", "current_version_id", "status", "updated_at"); err != nil {
 				return HomeDocumentDTO{}, err
 			}
 		} else {
-			payload := mustMarshalJSON(data)
-			summary := homeSummary(data)
-			_, err = s.txExec(ctx, tx, `
-UPDATE {{content_versions}}
-SET title='Homepage', summary=$2, body_json=$3
-WHERE id=$1
-`, currentVersionID, summary, payload)
+			payload, err := marshalHomeJSON(data)
 			if err != nil {
 				return HomeDocumentDTO{}, err
 			}
-			_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title='Homepage', summary=$2, status=$3, updated_at=$4
-WHERE id=$1
-`, item.ID, summary, statusFromPublishedVersion(item.PublishedVersionID), now)
-			if err != nil {
+			summary := homeSummary(data)
+			if err := s.updateContentVersionTx(ctx, tx, contentVersionModel{
+				ID:       currentVersionID,
+				Title:    "Homepage",
+				Summary:  strPtr(summary),
+				BodyJSON: payload,
+			}, "title", "summary", "body_json"); err != nil {
+				return HomeDocumentDTO{}, err
+			}
+			if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+				ID:        item.ID,
+				Title:     "Homepage",
+				Summary:   strPtr(summary),
+				Status:    statusFromPublishedVersion(item.PublishedVersionID),
+				UpdatedAt: now,
+			}, "title", "summary", "status", "updated_at"); err != nil {
 				return HomeDocumentDTO{}, err
 			}
 		}
@@ -218,7 +247,7 @@ WHERE id=$1
 func (s *PostgresStore) SaveHomeVersion(ctx context.Context, userID string, changeDescription string) (HomeDocumentDTO, error) {
 	ctx, cancel := operationContext(ctx, 15*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
@@ -236,26 +265,35 @@ func (s *PostgresStore) SaveHomeVersion(ctx context.Context, userID string, chan
 	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	var nextVersionNumber int
-	if err := s.txQueryRow(ctx, tx, `SELECT COALESCE(MAX(version_number), 0) + 1 FROM {{content_versions}} WHERE content_item_id=$1`, item.ID).Scan(&nextVersionNumber); err != nil {
+	nextVersionNumber, err := s.nextVersionNumberTx(ctx, tx, item.ID)
+	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
 	versionID := internalid.NewPersistentID()
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-INSERT INTO {{content_versions}} (
-  id, content_item_id, version_number, snapshot_status, body_format, title, summary, body_json, created_by, change_description, created_at
-) VALUES ($1,$2,$3,'draft','json',$4,$5,$6,$7,$8,$9)
-`, versionID, item.ID, nextVersionNumber, currentVersion.Title, currentVersion.Summary, currentVersion.BodyJSON, normalizeOptionalString(strPtr(userID)), normalizeOptionalString(strPtr(changeDescription)), now)
-	if err != nil {
+	if err := s.insertContentVersionTx(ctx, tx, contentVersionModel{
+		ID:                versionID,
+		ContentItemID:     item.ID,
+		VersionNumber:     nextVersionNumber,
+		SnapshotStatus:    StatusDraft,
+		BodyFormat:        BodyFormatJSON,
+		Title:             currentVersion.Title,
+		Summary:           cloneOptionalString(currentVersion.Summary),
+		BodyJSON:          currentVersion.BodyJSON,
+		CreatedBy:         normalizeOptionalString(strPtr(userID)),
+		ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+		CreatedAt:         now,
+	}); err != nil {
 		return HomeDocumentDTO{}, err
 	}
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title='Homepage', summary=$2, current_version_id=$3, status=$4, updated_at=$5
-WHERE id=$1
-`, item.ID, deref(currentVersion.Summary, "Homepage"), versionID, statusFromPublishedVersion(item.PublishedVersionID), now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               item.ID,
+		Title:            "Homepage",
+		Summary:          strPtr(deref(currentVersion.Summary, "Homepage")),
+		CurrentVersionID: strPtr(versionID),
+		Status:           statusFromPublishedVersion(item.PublishedVersionID),
+		UpdatedAt:        now,
+	}, "title", "summary", "current_version_id", "status", "updated_at"); err != nil {
 		return HomeDocumentDTO{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -271,33 +309,13 @@ func (s *PostgresStore) ListHomeVersions(ctx context.Context) []HomeVersionDTO {
 	if err != nil {
 		return []HomeVersionDTO{}
 	}
-	rows, err := s.query(ctx, `
-SELECT id, content_item_id, version_number, title, summary, body_json, change_description, created_at, created_by
-FROM {{content_versions}}
-WHERE content_item_id=$1
-ORDER BY version_number DESC
-`, item.ID)
+	versionRows, err := s.listVersionRowsByContentID(ctx, item.ID)
 	if err != nil {
 		return []HomeVersionDTO{}
 	}
-	defer rows.Close()
 
 	versions := make([]HomeVersionDTO, 0)
-	for rows.Next() {
-		var version versionRow
-		if scanErr := rows.Scan(
-			&version.ID,
-			&version.ContentItemID,
-			&version.VersionNumber,
-			&version.Title,
-			&version.Summary,
-			&version.BodyJSON,
-			&version.ChangeDescription,
-			&version.CreatedAt,
-			&version.CreatedBy,
-		); scanErr != nil {
-			continue
-		}
+	for _, version := range versionRows {
 		versions = append(versions, HomeVersionDTO{
 			ID:                version.ID,
 			PageID:            item.ID,
@@ -317,7 +335,7 @@ ORDER BY version_number DESC
 func (s *PostgresStore) PublishHomeCurrentVersion(ctx context.Context, userID string) (HomeDocumentDTO, error) {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
@@ -339,12 +357,15 @@ func (s *PostgresStore) PublishHomeCurrentVersion(ctx context.Context, userID st
 		return HomeDocumentDTO{}, ErrNotFound()
 	}
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title='Homepage', summary=$2, published_version_id=$3, status='published', published_at=$4, updated_at=$4
-WHERE id=$1
-`, item.ID, deref(version.Summary, "Homepage"), currentVersionID, now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:                 item.ID,
+		Title:              "Homepage",
+		Summary:            strPtr(deref(version.Summary, "Homepage")),
+		PublishedVersionID: strPtr(currentVersionID),
+		Status:             StatusPublished,
+		PublishedAt:        &now,
+		UpdatedAt:          now,
+	}, "title", "summary", "published_version_id", "status", "published_at", "updated_at"); err != nil {
 		return HomeDocumentDTO{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -356,7 +377,7 @@ WHERE id=$1
 func (s *PostgresStore) RestoreHomeVersion(ctx context.Context, versionNumber int, userID string) (HomeDocumentDTO, error) {
 	ctx, cancel := operationContext(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return HomeDocumentDTO{}, err
 	}
@@ -370,12 +391,14 @@ func (s *PostgresStore) RestoreHomeVersion(ctx context.Context, versionNumber in
 		return HomeDocumentDTO{}, err
 	}
 	now := time.Now().UTC()
-	_, err = s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET title='Homepage', summary=$2, current_version_id=$3, status=$4, updated_at=$5
-WHERE id=$1
-`, item.ID, deref(version.Summary, "Homepage"), version.ID, statusFromPublishedVersion(item.PublishedVersionID), now)
-	if err != nil {
+	if err := s.updateContentItemTx(ctx, tx, contentItemModel{
+		ID:               item.ID,
+		Title:            "Homepage",
+		Summary:          strPtr(deref(version.Summary, "Homepage")),
+		CurrentVersionID: strPtr(version.ID),
+		Status:           statusFromPublishedVersion(item.PublishedVersionID),
+		UpdatedAt:        now,
+	}, "title", "summary", "current_version_id", "status", "updated_at"); err != nil {
 		return HomeDocumentDTO{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -422,40 +445,14 @@ func (s *PostgresStore) CapturePublishedPointerSnapshot() PublishPointerSnapshot
 			ID: homePageSlug,
 		},
 	}
-	postRows, err := s.query(ctx, `
-SELECT id, current_version_id, published_version_id, published_at
-FROM {{content_items}}
-WHERE type='post'
-`)
+	postStates, err := s.listPointerStateRows(ctx, "post")
 	if err == nil {
-		defer postRows.Close()
-		for postRows.Next() {
-			var state PublishPointerState
-			var publishedAt *time.Time
-			if scanErr := postRows.Scan(&state.ID, &state.CurrentVersionID, &state.PublishedVersionID, &publishedAt); scanErr != nil {
-				continue
-			}
-			state.PublishedAt = toRFC3339Ptr(publishedAt)
-			snapshot.Posts = append(snapshot.Posts, state)
-		}
+		snapshot.Posts = append(snapshot.Posts, postStates...)
 	}
 
-	projectRows, err := s.query(ctx, `
-SELECT id, current_version_id, published_version_id, published_at
-FROM {{content_items}}
-WHERE type='project'
-`)
+	projectStates, err := s.listPointerStateRows(ctx, "project")
 	if err == nil {
-		defer projectRows.Close()
-		for projectRows.Next() {
-			var state PublishPointerState
-			var publishedAt *time.Time
-			if scanErr := projectRows.Scan(&state.ID, &state.CurrentVersionID, &state.PublishedVersionID, &publishedAt); scanErr != nil {
-				continue
-			}
-			state.PublishedAt = toRFC3339Ptr(publishedAt)
-			snapshot.Projects = append(snapshot.Projects, state)
-		}
+		snapshot.Projects = append(snapshot.Projects, projectStates...)
 	}
 
 	homeItem, homeErr := s.getHomeItem(ctx, true)
@@ -475,62 +472,47 @@ WHERE type='project'
 func (s *PostgresStore) RestorePublishedPointerSnapshot(snapshot PublishPointerSnapshot) error {
 	ctx, cancel := operationContext(context.Background(), 15*time.Second)
 	defer cancel()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
 	for _, state := range snapshot.Posts {
-		_, err := s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET current_version_id=$2, published_version_id=$3, published_at=$4, status=$5, updated_at=$6
-WHERE id=$1 AND type='post'
-`,
-			state.ID,
-			state.CurrentVersionID,
-			state.PublishedVersionID,
-			fromRFC3339Ptr(state.PublishedAt),
-			statusFromPublishedVersion(state.PublishedVersionID),
-			time.Now().UTC(),
-		)
-		if err != nil {
+		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
+			ID:                 state.ID,
+			CurrentVersionID:   cloneOptionalString(state.CurrentVersionID),
+			PublishedVersionID: cloneOptionalString(state.PublishedVersionID),
+			PublishedAt:        fromRFC3339Ptr(state.PublishedAt),
+			Status:             statusFromPublishedVersion(state.PublishedVersionID),
+			UpdatedAt:          time.Now().UTC(),
+		}, "post", "current_version_id", "published_version_id", "published_at", "status", "updated_at"); err != nil {
 			return err
 		}
 	}
 
 	for _, state := range snapshot.Projects {
-		_, err := s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET current_version_id=$2, published_version_id=$3, published_at=$4, status=$5, updated_at=$6
-WHERE id=$1 AND type='project'
-`,
-			state.ID,
-			state.CurrentVersionID,
-			state.PublishedVersionID,
-			fromRFC3339Ptr(state.PublishedAt),
-			statusFromPublishedVersion(state.PublishedVersionID),
-			time.Now().UTC(),
-		)
-		if err != nil {
+		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
+			ID:                 state.ID,
+			CurrentVersionID:   cloneOptionalString(state.CurrentVersionID),
+			PublishedVersionID: cloneOptionalString(state.PublishedVersionID),
+			PublishedAt:        fromRFC3339Ptr(state.PublishedAt),
+			Status:             statusFromPublishedVersion(state.PublishedVersionID),
+			UpdatedAt:          time.Now().UTC(),
+		}, "project", "current_version_id", "published_version_id", "published_at", "status", "updated_at"); err != nil {
 			return err
 		}
 	}
 
 	if strings.TrimSpace(snapshot.Home.ID) != "" {
-		_, err := s.txExec(ctx, tx, `
-UPDATE {{content_items}}
-SET current_version_id=$2, published_version_id=$3, published_at=$4, status=$5, updated_at=$6
-WHERE id=$1 AND type='page'
-`,
-			snapshot.Home.ID,
-			snapshot.Home.CurrentVersionID,
-			snapshot.Home.PublishedVersionID,
-			fromRFC3339Ptr(snapshot.Home.PublishedAt),
-			statusFromPublishedVersion(snapshot.Home.PublishedVersionID),
-			time.Now().UTC(),
-		)
-		if err != nil {
+		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
+			ID:                 snapshot.Home.ID,
+			CurrentVersionID:   cloneOptionalString(snapshot.Home.CurrentVersionID),
+			PublishedVersionID: cloneOptionalString(snapshot.Home.PublishedVersionID),
+			PublishedAt:        fromRFC3339Ptr(snapshot.Home.PublishedAt),
+			Status:             statusFromPublishedVersion(snapshot.Home.PublishedVersionID),
+			UpdatedAt:          time.Now().UTC(),
+		}, "page", "current_version_id", "published_version_id", "published_at", "status", "updated_at"); err != nil {
 			return err
 		}
 	}
@@ -542,27 +524,48 @@ func (s *PostgresStore) SyncPublishedContentPointers() error {
 }
 
 func (s *PostgresStore) getHomeItem(ctx context.Context, includeDraft bool) (contentItemRow, error) {
-	query := `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE type='page' AND slug=$1
-`
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	var item contentItemModel
+	query := s.db.NewSelect().
+		Model(&item).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("type = ?", "page").
+		Where("slug = ?", homePageSlug)
 	if !includeDraft {
-		query += ` AND status='published' AND published_version_id IS NOT NULL`
+		query = query.Where("status = ?", "published").Where("published_version_id IS NOT NULL")
 	}
-	query += ` ORDER BY updated_at DESC LIMIT 1`
-	return scanContentItem(s.queryRow(ctx, query, homePageSlug))
+	if err := query.
+		OrderExpr("updated_at DESC").
+		Limit(1).
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return contentItemRow{}, ErrNotFound()
+		}
+		return contentItemRow{}, err
+	}
+	return contentItemRowFromModel(item), nil
 }
 
 func (s *PostgresStore) getHomeItemTx(ctx context.Context, tx bun.Tx) (contentItemRow, error) {
-	query := `
-SELECT id, type, owner_id, slug, title, summary, cover_image, status, published_at, current_version_id, published_version_id, created_at, updated_at
-FROM {{content_items}}
-WHERE type='page' AND slug=$1
-ORDER BY updated_at DESC LIMIT 1
-FOR UPDATE
-`
-	return scanContentItem(s.txQueryRow(ctx, tx, query, homePageSlug))
+	tableExpr, tableArgs := s.modelTableExpr("content_items")
+	var item contentItemModel
+	if err := tx.NewSelect().
+		Model(&item).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "type", "owner_id", "slug", "title", "summary", "cover_image", "status", "published_at", "current_version_id", "published_version_id", "created_at", "updated_at").
+		Where("type = ?", "page").
+		Where("slug = ?", homePageSlug).
+		OrderExpr("updated_at DESC").
+		Limit(1).
+		For("UPDATE").
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return contentItemRow{}, ErrNotFound()
+		}
+		return contentItemRow{}, err
+	}
+	return contentItemRowFromModel(item), nil
 }
 
 func homeSummary(data map[string]any) string {
@@ -600,22 +603,25 @@ func decodeMapBody(raw []byte) map[string]any {
 	return map[string]any{}
 }
 
-func mustMarshalJSON(payload map[string]any) []byte {
+func marshalHomeJSON(payload map[string]any) ([]byte, error) {
 	if payload == nil {
-		payload = map[string]any{}
+		return []byte(`{}`), nil
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
-		return []byte(`{}`)
+		return nil, err
 	}
-	return encoded
+	if len(encoded) == 0 {
+		return []byte(`{}`), nil
+	}
+	return encoded, nil
 }
 
 func statusFromPublishedVersion(versionID *string) string {
 	if versionID == nil || strings.TrimSpace(*versionID) == "" {
-		return "draft"
+		return StatusDraft
 	}
-	return "published"
+	return StatusPublished
 }
 
 func (c contentItemRow) UpdatedAtPtr() *time.Time {

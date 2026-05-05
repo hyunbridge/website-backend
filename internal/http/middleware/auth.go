@@ -6,12 +6,15 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/hyunbridge/website/backend/internal/auth"
 	"github.com/hyunbridge/website/backend/internal/config"
 	"github.com/labstack/echo/v4"
 )
 
-const adminActorContextKey = "admin_actor"
+const (
+	adminActorContextKey  = "admin_actor"
+	adminClaimsContextKey = "admin_claims"
+)
 
 type AdminActor struct {
 	UserID   string
@@ -22,17 +25,15 @@ type AdminActor struct {
 func RequireAdminJWT(cfg config.Config) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			claims, err := parseAdminJWT(cfg, c.Request().Header.Get("Authorization"))
+			claims, err := parseAdminClaims(cfg, c.Request().Header.Get("Authorization"))
 			if err != nil {
 				return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
 			}
 
-			c.Set("claims", claims)
-			subject, _ := claims["sub"].(string)
-			email, _ := claims["email"].(string)
+			c.Set(adminClaimsContextKey, claims)
 			c.Set(adminActorContextKey, AdminActor{
-				UserID:   strings.TrimSpace(subject),
-				Email:    strings.TrimSpace(email),
+				UserID:   strings.TrimSpace(claims.Subject),
+				Email:    strings.TrimSpace(claims.Email),
 				AuthType: "jwt",
 			})
 			return next(c)
@@ -64,17 +65,15 @@ func RequireAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			claims, err := parseAdminJWT(cfg, request.Header.Get("Authorization"))
+			claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
 			if err != nil {
 				return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
 			}
 
-			c.Set("claims", claims)
-			subject, _ := claims["sub"].(string)
-			email, _ := claims["email"].(string)
+			c.Set(adminClaimsContextKey, claims)
 			c.Set(adminActorContextKey, AdminActor{
-				UserID:   strings.TrimSpace(subject),
-				Email:    strings.TrimSpace(email),
+				UserID:   strings.TrimSpace(claims.Subject),
+				Email:    strings.TrimSpace(claims.Email),
 				AuthType: "jwt",
 			})
 			return next(c)
@@ -104,14 +103,12 @@ func OptionalAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			claims, err := parseAdminJWT(cfg, request.Header.Get("Authorization"))
+			claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
 			if err == nil {
-				c.Set("claims", claims)
-				subject, _ := claims["sub"].(string)
-				email, _ := claims["email"].(string)
+				c.Set(adminClaimsContextKey, claims)
 				c.Set(adminActorContextKey, AdminActor{
-					UserID:   strings.TrimSpace(subject),
-					Email:    strings.TrimSpace(email),
+					UserID:   strings.TrimSpace(claims.Subject),
+					Email:    strings.TrimSpace(claims.Email),
 					AuthType: "jwt",
 				})
 			}
@@ -145,39 +142,17 @@ func AdminActorFromContext(c echo.Context) (AdminActor, bool) {
 	return actor, ok
 }
 
-func parseAdminJWT(cfg config.Config, authHeader string) (map[string]any, error) {
-	if strings.TrimSpace(cfg.JWTSecret) == "" {
-		return nil, errors.New("unauthorized")
-	}
+func AdminClaimsFromContext(c echo.Context) (auth.AdminClaims, bool) {
+	claims, ok := c.Get(adminClaimsContextKey).(auth.AdminClaims)
+	return claims, ok
+}
+
+func parseAdminClaims(cfg config.Config, authHeader string) (auth.AdminClaims, error) {
 	tokenString, ok := bearerToken(authHeader)
 	if !ok {
-		return nil, errors.New("missing_or_invalid_authorization_header")
+		return auth.AdminClaims{}, errors.New("missing_or_invalid_authorization_header")
 	}
-
-	token, err := jwt.Parse(tokenString, func(token *jwt.Token) (interface{}, error) {
-		return []byte(cfg.JWTSecret), nil
-	},
-		jwt.WithAudience(cfg.JWTAudience),
-		jwt.WithIssuer(cfg.JWTIssuer),
-		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
-		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
-	)
-	if err != nil || !token.Valid {
-		return nil, errors.New("unauthorized")
-	}
-
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return nil, errors.New("unauthorized")
-	}
-	role, _ := claims["role"].(string)
-	subject, _ := claims["sub"].(string)
-	if strings.TrimSpace(role) != "admin" || strings.TrimSpace(subject) == "" {
-		return nil, errors.New("unauthorized")
-	}
-
-	return map[string]any(claims), nil
+	return auth.ParseAdminToken(cfg, tokenString)
 }
 
 func bearerToken(authHeader string) (string, bool) {

@@ -17,14 +17,20 @@ go run ./cmd/api
 기본 주소는 `http://localhost:8080` 입니다.
  
 ## 환경 변수
- 
-최소한 아래 두 가지는 반드시 채워야 합니다.
- 
+
+`config.Load` / `ValidateForServer` 기준으로 서버 실행에 필요한 값은 아래와 같습니다.
+
 | 변수 | 설명 |
 |---|---|
 | `POSTGRES_DSN` | PostgreSQL 연결 문자열 |
-| `JWT_SECRET` | JWT 서명 키 |
- 
+| `JWT_SECRET` | JWT 서명에 사용하는 비밀 키 |
+| `POSTGRES_MAX_OPEN_CONNS` | PostgreSQL 최대 open connection 수 |
+| `POSTGRES_MAX_IDLE_CONNS` | PostgreSQL 최대 idle connection 수 |
+| `POSTGRES_CONN_MAX_LIFETIME` | PostgreSQL connection 최대 수명 |
+| `ASSET_MAX_UPLOAD_BYTES` | 애셋 업로드 최대 크기 |
+
+운영 환경(`APP_ENV=production`)에서는 `JWT_SECRET`와 `TURNSTILE_SECRET`를 실제 값으로 지정해야 하고, `CORS_ALLOWED_ORIGINS`는 `https://` origin만 허용됩니다. `S3_BUCKET`, `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`는 함께 설정해야 하며, 운영에서 S3를 쓰면 `S3_PUBLIC_BASE_URL`도 필요합니다. `ADMIN_BRIDGE_SECRET`와 `PROTECTED_EMAIL_TOKEN_SECRET`는 해당 기능을 켤 때만 필요하지만, 운영에서는 자리표시자 값을 쓰면 안 됩니다.
+
 나머지는 `.env.example` 참고.
  
 ## 디렉터리
@@ -102,6 +108,8 @@ OpenAPI Generator 설정은 `api/oapi-codegen.yaml`에 있습니다.
  
 ```bash
 go test ./...
+go vet ./...
+go test -race ./...
 go build ./...
 gofmt -w .
 ```

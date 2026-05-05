@@ -69,7 +69,10 @@ func (h AdminContentHandler) CreatePost(c echo.Context) error {
 		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_create_post"})
 	}
-	dto, _ := h.store.GetPostDTOByID(c.Request().Context(), post.ID)
+	dto, err := h.store.GetPostDTOByID(c.Request().Context(), post.ID)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_post"})
+	}
 	return c.JSON(http.StatusCreated, dto)
 }
 
@@ -125,7 +128,10 @@ func (h AdminContentHandler) CreateProject(c echo.Context) error {
 		}
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_create_project"})
 	}
-	dto, _ := h.store.GetProjectDTOByID(c.Request().Context(), project.ID)
+	dto, err := h.store.GetProjectDTOByID(c.Request().Context(), project.ID)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_project"})
+	}
 	return c.JSON(http.StatusCreated, dto)
 }
 

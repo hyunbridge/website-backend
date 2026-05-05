@@ -1,5 +1,6 @@
 package store
 
+// persistedData is used for site export functionality.
 type persistedData struct {
 	Posts        []persistedPost       `json:"posts"`
 	Projects     []persistedProject    `json:"projects"`
@@ -8,12 +9,15 @@ type persistedData struct {
 	AdminProfile persistedAdminProfile `json:"adminProfile"`
 }
 
+// TagDTO represents a tag for API responses.
 type TagDTO struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Slug string `json:"slug"`
 }
 
+// PostDTO represents a post for API responses.
+// Content is the body text, typically markdown.
 type PostDTO struct {
 	ID                 string    `json:"id"`
 	CreatedAt          string    `json:"created_at"`
@@ -25,18 +29,20 @@ type PostDTO struct {
 	Summary            string    `json:"summary"`
 	CoverImage         *string   `json:"cover_image"`
 	PublishedAt        *string   `json:"published_at"`
-	PublishedVersionID *string   `json:"-"`
-	CurrentVersionID   *string   `json:"-"`
+	PublishedVersionID *string   `json:"-"` // Internal use only
+	CurrentVersionID   *string   `json:"-"` // Internal use only
 	EnableComments     bool      `json:"enable_comments"`
 	Tags               []TagDTO  `json:"tags"`
 	Author             AuthorDTO `json:"author"`
 }
 
+// AuthorDTO represents the author information embedded in content DTOs.
 type AuthorDTO struct {
 	FullName  string  `json:"full_name"`
 	AvatarURL *string `json:"avatar_url"`
 }
 
+// PostVersionDTO represents a specific version of a post.
 type PostVersionDTO struct {
 	ID                string   `json:"id"`
 	VersionNumber     int      `json:"version_number"`
@@ -54,6 +60,7 @@ type PostVersionDTO struct {
 	CreatedBy         string   `json:"created_by"`
 }
 
+// ProjectLinkDTO represents a link associated with a project.
 type ProjectLinkDTO struct {
 	ID        string  `json:"id"`
 	ProjectID string  `json:"project_id"`
@@ -63,6 +70,7 @@ type ProjectLinkDTO struct {
 	SortOrder int     `json:"sort_order"`
 }
 
+// ProjectDTO represents a project for API responses.
 type ProjectDTO struct {
 	ID                 string           `json:"id"`
 	CreatedAt          string           `json:"created_at"`
@@ -74,14 +82,15 @@ type ProjectDTO struct {
 	Summary            string           `json:"summary"`
 	CoverImage         *string          `json:"cover_image"`
 	PublishedAt        *string          `json:"published_at"`
-	PublishedVersionID *string          `json:"-"`
-	CurrentVersionID   *string          `json:"-"`
+	PublishedVersionID *string          `json:"-"` // Internal use only
+	CurrentVersionID   *string          `json:"-"` // Internal use only
 	SortOrder          int              `json:"sort_order"`
 	Tags               []TagDTO         `json:"tags"`
 	Links              []ProjectLinkDTO `json:"links"`
 	Owner              AuthorDTO        `json:"owner"`
 }
 
+// ProjectVersionDTO represents a specific version of a project.
 type ProjectVersionDTO struct {
 	ID                string           `json:"id"`
 	VersionNumber     int              `json:"version_number"`
@@ -100,6 +109,7 @@ type ProjectVersionDTO struct {
 	CreatedBy         string           `json:"created_by"`
 }
 
+// PostPatch represents optional fields that can be updated on a post.
 type PostPatch struct {
 	Title          *string   `json:"title"`
 	Slug           *string   `json:"slug"`
@@ -111,6 +121,7 @@ type PostPatch struct {
 	TagIDs         *[]string `json:"tag_ids"`
 }
 
+// ProjectPatch represents optional fields that can be updated on a project.
 type ProjectPatch struct {
 	Title       *string           `json:"title"`
 	Slug        *string           `json:"slug"`
@@ -123,6 +134,7 @@ type ProjectPatch struct {
 	Links       *[]ProjectLinkDTO `json:"links"`
 }
 
+// HomeDocumentDTO represents the home page document for API responses.
 type HomeDocumentDTO struct {
 	ID                 string              `json:"id"`
 	OwnerID            string              `json:"ownerId"`
@@ -135,6 +147,7 @@ type HomeDocumentDTO struct {
 	Notices            []map[string]string `json:"notices"`
 }
 
+// HomeVersionDTO represents a specific version of the home document.
 type HomeVersionDTO struct {
 	ID                string              `json:"id"`
 	PageID            string              `json:"page_id"`
@@ -148,6 +161,7 @@ type HomeVersionDTO struct {
 	CreatedBy         string              `json:"created_by"`
 }
 
+// VersionStateItemDTO represents a content item in the version state view.
 type VersionStateItemDTO struct {
 	ID                 string  `json:"id"`
 	Title              string  `json:"title"`
@@ -157,6 +171,7 @@ type VersionStateItemDTO struct {
 	Status             string  `json:"status"`
 }
 
+// VersionStateVersionDTO represents a version in the version state view.
 type VersionStateVersionDTO struct {
 	ID                string  `json:"id"`
 	VersionNumber     int     `json:"version_number"`
@@ -166,6 +181,7 @@ type VersionStateVersionDTO struct {
 	ChangeDescription *string `json:"change_description"`
 }
 
+// persistedAdminProfile is used for internal persistence operations.
 type persistedAdminProfile struct {
 	ID        string  `json:"id"`
 	Email     string  `json:"email"`
@@ -175,12 +191,14 @@ type persistedAdminProfile struct {
 	AvatarURL *string `json:"avatar_url"`
 }
 
+// persistedTag is used for internal persistence operations.
 type persistedTag struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Slug string `json:"slug"`
 }
 
+// persistedPost is returned after creating a new post.
 type persistedPost struct {
 	ID                 string   `json:"id"`
 	CreatedAt          string   `json:"created_at"`
@@ -200,6 +218,7 @@ type persistedPost struct {
 	DraftDirty         bool     `json:"draft_dirty"`
 }
 
+// ProjectLink is used for internal persistence of project links.
 type ProjectLink struct {
 	ID        string  `json:"id"`
 	Label     string  `json:"label"`
@@ -208,6 +227,7 @@ type ProjectLink struct {
 	SortOrder int     `json:"sort_order"`
 }
 
+// persistedProject is returned after creating a new project.
 type persistedProject struct {
 	ID                 string        `json:"id"`
 	CreatedAt          string        `json:"created_at"`
@@ -228,6 +248,7 @@ type persistedProject struct {
 	DraftDirty         bool          `json:"draft_dirty"`
 }
 
+// persistedHome is used for internal persistence of home document state.
 type persistedHome struct {
 	ID                 string         `json:"id"`
 	OwnerID            string         `json:"owner_id"`

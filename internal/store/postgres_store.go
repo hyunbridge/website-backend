@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,19 +16,10 @@ import (
 	"github.com/uptrace/bun/driver/pgdriver"
 )
 
-const (
-	defaultPostgresSchema = "app"
-	homePageSlug          = "home"
-	adminUsername         = "admin"
-)
-
 type PostgresStore struct {
-	db            *bun.DB
-	schema        string
-	tableReplacer *strings.Replacer
+	db     *bun.DB
+	schema string
 }
-
-var pgPositionalArgPattern = regexp.MustCompile(`\$\d+`)
 
 type PostgresOptions struct {
 	AutoMigrate     bool
@@ -137,15 +126,10 @@ func newPostgresStore(ctx context.Context, dbURL string, schema string, requireB
 		return nil, fmt.Errorf("ping postgres db: %w", err)
 	}
 	db := bun.NewDB(sqlDB, pgdialect.New())
-	if db == nil {
-		_ = sqlDB.Close()
-		return nil, errors.New("connect postgres db: bun db init failed")
-	}
 
 	store := &PostgresStore{
-		db:            db,
-		schema:        schema,
-		tableReplacer: buildTableTokenReplacer(schema),
+		db:     db,
+		schema: schema,
 	}
 	if options.AutoMigrate {
 		if err := store.ensureAdminSchema(ctx); err != nil {
@@ -201,8 +185,7 @@ func (s *PostgresStore) ensureAdminExists(ctx context.Context) error {
 
 func (s *PostgresStore) InstallAdmin(ctx context.Context, email string, password string) error {
 	email = strings.TrimSpace(email)
-	password = strings.TrimSpace(password)
-	if email == "" || password == "" {
+	if email == "" || strings.TrimSpace(password) == "" {
 		return errors.New("admin email and password are required")
 	}
 
@@ -219,29 +202,32 @@ func (s *PostgresStore) InstallAdmin(ctx context.Context, email string, password
 		return fmt.Errorf("hash admin password: %w", err)
 	}
 	now := time.Now().UTC()
-	_, err = s.exec(ctx, `
-INSERT INTO {{admin_accounts}} (
-  id, email, username, password_hash, full_name, avatar_url, created_at, updated_at
-) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-`,
-		internalid.NewPersistentID(),
-		email,
-		adminUsername,
-		hash,
-		nil,
-		nil,
-		now,
-		now,
-	)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	account := adminAccountModel{
+		ID:           internalid.NewPersistentID(),
+		Email:        email,
+		Username:     adminUsername,
+		PasswordHash: hash,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}
+	if _, err := s.db.NewInsert().
+		Model(&account).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "password_hash", "full_name", "avatar_url", "created_at", "updated_at").
+		Exec(ctx); err != nil {
 		return fmt.Errorf("insert admin account: %w", err)
 	}
 	return nil
 }
 
 func (s *PostgresStore) countAdmins(ctx context.Context) (int, error) {
-	count := 0
-	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM {{admin_accounts}}`).Scan(&count); err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	count, err := s.db.NewSelect().
+		Model((*adminAccountModel)(nil)).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Count(ctx)
+	if err != nil {
 		return 0, fmt.Errorf("count admin_accounts: %w", err)
 	}
 	return count, nil
@@ -265,42 +251,24 @@ func (s *PostgresStore) ensureAdminSchema(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("postgres store is not initialized")
 	}
-	if _, err := s.exec(ctx, fmt.Sprintf("CREATE SCHEMA IF NOT EXISTS %s", quotePostgresIdentifier(s.schema))); err != nil {
+	if _, err := s.db.NewRaw("CREATE SCHEMA IF NOT EXISTS ?", bun.Ident(s.schema)).Exec(ctx); err != nil {
 		return fmt.Errorf("ensure schema %q: %w", s.schema, err)
 	}
-	_, err := s.exec(ctx, `
-CREATE TABLE IF NOT EXISTS {{admin_accounts}} (
-  id text PRIMARY KEY,
-  email text NOT NULL UNIQUE,
-  username text NOT NULL,
-  password_hash text NOT NULL,
-  full_name text NULL,
-  avatar_url text NULL,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  updated_at timestamp with time zone NOT NULL DEFAULT now()
-);
-`)
-	if err != nil {
+	if err := s.createModelTable(ctx, "admin_accounts", (*adminAccountModel)(nil), nil); err != nil {
 		return fmt.Errorf("ensure admin_accounts table: %w", err)
 	}
-	_, err = s.exec(ctx, `
-CREATE TABLE IF NOT EXISTS {{identity_profiles}} (
-  id text PRIMARY KEY,
-  email text NOT NULL,
-  username text NOT NULL,
-  full_name text NULL,
-  avatar_url text NULL,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  updated_at timestamp with time zone NOT NULL DEFAULT now()
-);
-`)
-	if err != nil {
+	if err := s.createModelTable(ctx, "identity_profiles", (*identityProfileModel)(nil), nil); err != nil {
 		return fmt.Errorf("ensure identity_profiles table: %w", err)
 	}
-	if _, err := s.exec(ctx, `ALTER TABLE {{admin_accounts}} DROP COLUMN IF EXISTS git_author_name`); err != nil {
+	if err := s.createModelTable(ctx, "refresh_tokens", (*refreshTokenModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(admin_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("admin_accounts"))
+	}); err != nil {
+		return fmt.Errorf("ensure refresh_tokens table: %w", err)
+	}
+	if err := s.dropColumnIfExists(ctx, "admin_accounts", "git_author_name"); err != nil {
 		return fmt.Errorf("drop admin_accounts.git_author_name: %w", err)
 	}
-	if _, err := s.exec(ctx, `ALTER TABLE {{admin_accounts}} DROP COLUMN IF EXISTS git_author_email`); err != nil {
+	if err := s.dropColumnIfExists(ctx, "admin_accounts", "git_author_email"); err != nil {
 		return fmt.Errorf("drop admin_accounts.git_author_email: %w", err)
 	}
 	return nil
@@ -311,254 +279,215 @@ func (s *PostgresStore) ensureContentSchema(ctx context.Context) error {
 		return errors.New("postgres store is not initialized")
 	}
 
-	statements := []struct {
-		name string
-		sql  string
-	}{
-		{
-			name: "content_items",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{content_items}} (
-  id text PRIMARY KEY,
-  type text NOT NULL,
-  owner_id text NULL,
-  slug text NULL,
-  title text NOT NULL DEFAULT '',
-  summary text NULL,
-  cover_image text NULL,
-  status text NOT NULL DEFAULT 'draft',
-  published_at timestamp with time zone NULL,
-  current_version_id text NULL,
-  published_version_id text NULL,
-  source text NOT NULL DEFAULT 'postgres',
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  updated_at timestamp with time zone NOT NULL DEFAULT now()
-);
-`,
-		},
-		{
-			name: "content_versions",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{content_versions}} (
-  id text PRIMARY KEY,
-  content_item_id text NOT NULL REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  version_number integer NOT NULL,
-  snapshot_status text NOT NULL DEFAULT 'draft',
-  body_format text NOT NULL DEFAULT 'json',
-  title text NOT NULL DEFAULT '',
-  summary text NULL,
-  body_json jsonb NOT NULL DEFAULT '{}'::jsonb,
-  created_by text NULL,
-  change_description text NULL,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  UNIQUE (content_item_id, version_number)
-);
-`,
-		},
-		{
-			name: "content_tags",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{content_tags}} (
-  id text PRIMARY KEY,
-  name text NOT NULL,
-  slug text NOT NULL UNIQUE,
-  created_at timestamp with time zone NOT NULL DEFAULT now()
-);
-`,
-		},
-		{
-			name: "content_item_tags",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{content_item_tags}} (
-  content_item_id text NOT NULL REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  tag_id text NOT NULL REFERENCES {{content_tags}}(id) ON DELETE CASCADE,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  PRIMARY KEY (content_item_id, tag_id)
-);
-`,
-		},
-		{
-			name: "content_assets",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{content_assets}} (
-  content_item_id text NOT NULL REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  object_key text NOT NULL,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  PRIMARY KEY (content_item_id, object_key)
-);
-`,
-		},
-		{
-			name: "asset_delete_jobs",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{asset_delete_jobs}} (
-  object_key text PRIMARY KEY,
-  attempt_count integer NOT NULL DEFAULT 0,
-  next_attempt_at timestamp with time zone NOT NULL DEFAULT now(),
-  last_error text NULL,
-  created_at timestamp with time zone NOT NULL DEFAULT now(),
-  updated_at timestamp with time zone NOT NULL DEFAULT now(),
-  completed_at timestamp with time zone NULL,
-  abandoned_at timestamp with time zone NULL
-);
-`,
-		},
-		{
-			name: "post_contents",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{post_contents}} (
-  content_item_id text PRIMARY KEY REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  enable_comments boolean NOT NULL DEFAULT true
-);
-`,
-		},
-		{
-			name: "project_contents",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{project_contents}} (
-  content_item_id text PRIMARY KEY REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  sort_order integer NOT NULL DEFAULT 0,
-  links jsonb NOT NULL DEFAULT '[]'::jsonb
-);
-`,
-		},
-		{
-			name: "page_contents",
-			sql: `
-CREATE TABLE IF NOT EXISTS {{page_contents}} (
-  content_item_id text PRIMARY KEY REFERENCES {{content_items}}(id) ON DELETE CASCADE,
-  is_singleton boolean NOT NULL DEFAULT true
-);
-`,
-		},
-		{
-			name: "idx_content_items_type_slug_unique",
-			sql: `
-CREATE UNIQUE INDEX IF NOT EXISTS idx_content_items_type_slug_unique
-ON {{content_items}} (type, slug)
-WHERE slug IS NOT NULL;
-`,
-		},
-		{
-			name: "idx_content_items_type_status_published",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_content_items_type_status_published
-ON {{content_items}} (type, status, published_version_id);
-`,
-		},
-		{
-			name: "idx_content_items_type_published_at",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_content_items_type_published_at
-ON {{content_items}} (type, published_at DESC, created_at DESC);
-`,
-		},
-		{
-			name: "idx_content_versions_item_created",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_content_versions_item_created
-ON {{content_versions}} (content_item_id, version_number DESC);
-`,
-		},
-		{
-			name: "idx_content_item_tags_tag_item",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_content_item_tags_tag_item
-ON {{content_item_tags}} (tag_id, content_item_id);
-`,
-		},
-		{
-			name: "idx_content_assets_item",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_content_assets_item
-ON {{content_assets}} (content_item_id, created_at DESC, object_key);
-`,
-		},
-		{
-			name: "idx_asset_delete_jobs_pending",
-			sql: `
-CREATE INDEX IF NOT EXISTS idx_asset_delete_jobs_pending
-ON {{asset_delete_jobs}} (next_attempt_at ASC, created_at ASC)
-WHERE completed_at IS NULL AND abandoned_at IS NULL;
-`,
-		},
-		{
-			name: "content_items_type_check",
-			sql: `
-DO $$
-BEGIN
-  ALTER TABLE {{content_items}}
-  ADD CONSTRAINT content_items_type_check
-  CHECK (type IN ('post', 'project', 'page')) NOT VALID;
-EXCEPTION WHEN duplicate_object THEN
-  NULL;
-END $$;
-`,
-		},
-		{
-			name: "content_items_status_check",
-			sql: `
-DO $$
-BEGIN
-  ALTER TABLE {{content_items}}
-  ADD CONSTRAINT content_items_status_check
-  CHECK (status IN ('draft', 'published')) NOT VALID;
-EXCEPTION WHEN duplicate_object THEN
-  NULL;
-END $$;
-`,
-		},
-		{
-			name: "content_items_current_version_fk",
-			sql: `
-DO $$
-BEGIN
-  ALTER TABLE {{content_items}}
-  ADD CONSTRAINT content_items_current_version_fk
-  FOREIGN KEY (current_version_id) REFERENCES {{content_versions}}(id) ON DELETE SET NULL NOT VALID;
-EXCEPTION WHEN duplicate_object THEN
-  NULL;
-END $$;
-`,
-		},
-		{
-			name: "content_items_published_version_fk",
-			sql: `
-DO $$
-BEGIN
-  ALTER TABLE {{content_items}}
-  ADD CONSTRAINT content_items_published_version_fk
-  FOREIGN KEY (published_version_id) REFERENCES {{content_versions}}(id) ON DELETE SET NULL NOT VALID;
-EXCEPTION WHEN duplicate_object THEN
-  NULL;
-END $$;
-`,
-		},
+	if err := s.createModelTable(ctx, "content_items", (*contentItemModel)(nil), nil); err != nil {
+		return fmt.Errorf("ensure content_items: %w", err)
+	}
+	if err := s.createModelTable(ctx, "content_versions", (*contentVersionModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items"))
+	}); err != nil {
+		return fmt.Errorf("ensure content_versions: %w", err)
+	}
+	if err := s.createModelTable(ctx, "content_tags", (*contentTagModel)(nil), nil); err != nil {
+		return fmt.Errorf("ensure content_tags: %w", err)
+	}
+	if err := s.createModelTable(ctx, "content_item_tags", (*contentItemTagModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.
+			ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items")).
+			ForeignKey("(tag_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_tags"))
+	}); err != nil {
+		return fmt.Errorf("ensure content_item_tags: %w", err)
+	}
+	if err := s.createModelTable(ctx, "content_assets", (*contentAssetModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items"))
+	}); err != nil {
+		return fmt.Errorf("ensure content_assets: %w", err)
+	}
+	if err := s.createModelTable(ctx, "asset_delete_jobs", (*assetDeleteJobModel)(nil), nil); err != nil {
+		return fmt.Errorf("ensure asset_delete_jobs: %w", err)
+	}
+	if err := s.createModelTable(ctx, "post_contents", (*postContentModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items"))
+	}); err != nil {
+		return fmt.Errorf("ensure post_contents: %w", err)
+	}
+	if err := s.createModelTable(ctx, "project_contents", (*projectContentModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items"))
+	}); err != nil {
+		return fmt.Errorf("ensure project_contents: %w", err)
+	}
+	if err := s.createModelTable(ctx, "page_contents", (*pageContentModel)(nil), func(query *bun.CreateTableQuery) *bun.CreateTableQuery {
+		return query.ForeignKey("(content_item_id) REFERENCES ? (id) ON DELETE CASCADE", s.tableIdent("content_items"))
+	}); err != nil {
+		return fmt.Errorf("ensure page_contents: %w", err)
 	}
 
-	for _, statement := range statements {
-		if _, err := s.exec(ctx, statement.sql); err != nil {
-			return fmt.Errorf("ensure %s: %w", statement.name, err)
+	indexes := []struct {
+		name      string
+		table     string
+		configure func(*bun.CreateIndexQuery) *bun.CreateIndexQuery
+	}{
+		{
+			name:  "idx_content_items_type_slug_unique",
+			table: "content_items",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Unique().Column("type", "slug").Where("slug IS NOT NULL")
+			},
+		},
+		{
+			name:  "idx_content_items_type_status_published",
+			table: "content_items",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Column("type", "status", "published_version_id")
+			},
+		},
+		{
+			name:  "idx_content_items_type_published_at",
+			table: "content_items",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Column("type").ColumnExpr("published_at DESC").ColumnExpr("created_at DESC")
+			},
+		},
+		{
+			name:  "idx_content_versions_item_created",
+			table: "content_versions",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Column("content_item_id").ColumnExpr("version_number DESC")
+			},
+		},
+		{
+			name:  "idx_content_item_tags_tag_item",
+			table: "content_item_tags",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Column("tag_id", "content_item_id")
+			},
+		},
+		{
+			name:  "idx_content_assets_item",
+			table: "content_assets",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.Column("content_item_id").ColumnExpr("created_at DESC").Column("object_key")
+			},
+		},
+		{
+			name:  "idx_asset_delete_jobs_pending",
+			table: "asset_delete_jobs",
+			configure: func(query *bun.CreateIndexQuery) *bun.CreateIndexQuery {
+				return query.
+					ColumnExpr("next_attempt_at ASC").
+					ColumnExpr("created_at ASC").
+					Where("completed_at IS NULL").
+					Where("abandoned_at IS NULL")
+			},
+		},
+	}
+	for _, index := range indexes {
+		if err := s.createIndex(ctx, index.name, index.table, index.configure); err != nil {
+			return fmt.Errorf("ensure %s: %w", index.name, err)
 		}
+	}
+
+	if err := s.ensureContentItemConstraint(ctx, "content_items_type_check", "CHECK (type IN ('post', 'project', 'page')) NOT VALID"); err != nil {
+		return fmt.Errorf("ensure content_items_type_check: %w", err)
+	}
+	if err := s.ensureContentItemConstraint(ctx, "content_items_status_check", "CHECK (status IN ('draft', 'published')) NOT VALID"); err != nil {
+		return fmt.Errorf("ensure content_items_status_check: %w", err)
+	}
+	if err := s.ensureContentItemConstraint(ctx, "content_items_current_version_fk", "FOREIGN KEY (current_version_id) REFERENCES ? (id) ON DELETE SET NULL NOT VALID", s.tableIdent("content_versions")); err != nil {
+		return fmt.Errorf("ensure content_items_current_version_fk: %w", err)
+	}
+	if err := s.ensureContentItemConstraint(ctx, "content_items_published_version_fk", "FOREIGN KEY (published_version_id) REFERENCES ? (id) ON DELETE SET NULL NOT VALID", s.tableIdent("content_versions")); err != nil {
+		return fmt.Errorf("ensure content_items_published_version_fk: %w", err)
 	}
 
 	return nil
 }
 
-func (s *PostgresStore) AuthenticateAdmin(ctx context.Context, email, password string) bool {
+func (s *PostgresStore) createModelTable(ctx context.Context, tableName string, model any, configure func(*bun.CreateTableQuery) *bun.CreateTableQuery) error {
+	query := s.db.NewCreateTable().
+		Model(model).
+		ModelTableExpr("?", s.tableIdent(tableName)).
+		IfNotExists()
+	if configure != nil {
+		query = configure(query)
+	}
+	_, err := query.Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) createIndex(ctx context.Context, indexName string, tableName string, configure func(*bun.CreateIndexQuery) *bun.CreateIndexQuery) error {
+	query := s.db.NewCreateIndex().
+		Index(indexName).
+		TableExpr("?", s.tableIdent(tableName)).
+		IfNotExists()
+	if configure != nil {
+		query = configure(query)
+	}
+	_, err := query.Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) dropColumnIfExists(ctx context.Context, tableName string, columnName string) error {
+	_, err := s.db.NewDropColumn().
+		TableExpr("?", s.tableIdent(tableName)).
+		ColumnExpr("IF EXISTS ?", bun.Ident(columnName)).
+		Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) ensureContentItemConstraint(ctx context.Context, constraintName string, constraintClause string, args ...any) error {
+	exists, err := s.constraintExists(ctx, "content_items", constraintName)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+
+	rawArgs := make([]any, 0, len(args)+2)
+	rawArgs = append(rawArgs, s.tableIdent("content_items"), bun.Ident(constraintName))
+	rawArgs = append(rawArgs, args...)
+	_, err = s.db.NewRaw("ALTER TABLE ? ADD CONSTRAINT ? "+constraintClause, rawArgs...).Exec(ctx)
+	if isDuplicateObjectError(err) {
+		return nil
+	}
+	return err
+}
+
+func (s *PostgresStore) constraintExists(ctx context.Context, tableName string, constraintName string) (bool, error) {
+	var exists bool
+	err := s.db.NewSelect().
+		TableExpr("pg_constraint AS c").
+		ColumnExpr("COUNT(*) > 0").
+		Join("JOIN pg_class AS t ON t.oid = c.conrelid").
+		Join("JOIN pg_namespace AS n ON n.oid = t.relnamespace").
+		Where("n.nspname = ?", s.schema).
+		Where("t.relname = ?", tableName).
+		Where("c.conname = ?", constraintName).
+		Scan(ctx, &exists)
+	return exists, err
+}
+
+func isDuplicateObjectError(err error) bool {
+	var pgErr pgdriver.Error
+	return errors.As(err, &pgErr) && pgErr.Field('C') == "42710"
+}
+
+func (s *PostgresStore) AuthenticateAdmin(ctx context.Context, email, password string) (AdminProfile, bool) {
 	ctx, cancel := operationContext(ctx, 5*time.Second)
 	defer cancel()
-	password = strings.TrimSpace(password)
 	account, err := s.getAdminByEmail(ctx, email)
 	if err != nil {
 		_ = verifyPasswordArgon2id(fallbackAdminPasswordHash, password)
-		return false
+		return AdminProfile{}, false
 	}
 	if account.PasswordHash == "" {
 		_ = verifyPasswordArgon2id(fallbackAdminPasswordHash, password)
-		return false
+		return AdminProfile{}, false
 	}
-	return verifyPasswordArgon2id(account.PasswordHash, password)
+	if !verifyPasswordArgon2id(account.PasswordHash, password) {
+		return AdminProfile{}, false
+	}
+	return account.toAdminProfile(), true
 }
 
 func (s *PostgresStore) GetAdminProfile(ctx context.Context) AdminProfile {
@@ -583,17 +512,18 @@ func (s *PostgresStore) UpdateAdminProfile(ctx context.Context, fullName *string
 		return AdminProfile{}, err
 	}
 	now := time.Now().UTC()
-	_, err = s.exec(ctx, `
-UPDATE {{admin_accounts}}
-SET full_name=$2, avatar_url=$3, updated_at=$4
-WHERE id=$1
-`,
-		account.ID,
-		normalizeOptionalString(fullName),
-		normalizeOptionalString(avatarURL),
-		now,
-	)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	row := adminAccountModel{
+		FullName:  CloneOptionalString(fullName),
+		AvatarURL: CloneOptionalString(avatarURL),
+		UpdatedAt: now,
+	}
+	if _, err := s.db.NewUpdate().
+		Model(&row).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("full_name", "avatar_url", "updated_at").
+		Where("id = ?", account.ID).
+		Exec(ctx); err != nil {
 		return AdminProfile{}, err
 	}
 	next, err := s.getAdminByID(ctx, account.ID)
@@ -610,14 +540,73 @@ func (s *PostgresStore) UpdateAdminPassword(ctx context.Context, currentPassword
 	if err != nil {
 		return err
 	}
-	if !verifyPasswordArgon2id(account.PasswordHash, strings.TrimSpace(currentPassword)) {
+	if !verifyPasswordArgon2id(account.PasswordHash, currentPassword) {
 		return ErrInvalidPassword()
 	}
-	hash, err := hashPasswordArgon2id(strings.TrimSpace(nextPassword))
+	hash, err := hashPasswordArgon2id(nextPassword)
 	if err != nil {
 		return err
 	}
-	_, err = s.exec(ctx, `UPDATE {{admin_accounts}} SET password_hash=$2, updated_at=$3 WHERE id=$1`, account.ID, hash, time.Now().UTC())
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	row := adminAccountModel{
+		PasswordHash: hash,
+		UpdatedAt:    time.Now().UTC(),
+	}
+	_, err = s.db.NewUpdate().
+		Model(&row).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("password_hash", "updated_at").
+		Where("id = ?", account.ID).
+		Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) CreateRefreshToken(ctx context.Context, adminID, tokenHash string, expiresAt time.Time) error {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
+	defer cancel()
+	tableExpr, tableArgs := s.modelTableExpr("refresh_tokens")
+	record := refreshTokenModel{
+		ID:        internalid.NewPersistentID(),
+		AdminID:   adminID,
+		TokenHash: tokenHash,
+		ExpiresAt: expiresAt,
+		CreatedAt: time.Now().UTC(),
+	}
+	_, err := s.db.NewInsert().Model(&record).ModelTableExpr(tableExpr, tableArgs...).Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) FindRefreshTokenByHash(ctx context.Context, tokenHash string) (*RefreshTokenRecord, error) {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
+	defer cancel()
+	tableExpr, tableArgs := s.modelTableExpr("refresh_tokens")
+	var model refreshTokenModel
+	err := s.db.NewSelect().Model(&model).ModelTableExpr(tableExpr, tableArgs...).Where("token_hash = ?", tokenHash).Scan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &RefreshTokenRecord{
+		ID:        model.ID,
+		AdminID:   model.AdminID,
+		TokenHash: model.TokenHash,
+		ExpiresAt: model.ExpiresAt,
+		Revoked:   model.Revoked,
+	}, nil
+}
+
+func (s *PostgresStore) RevokeRefreshToken(ctx context.Context, adminID, tokenHash string) error {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
+	defer cancel()
+	tableExpr, tableArgs := s.modelTableExpr("refresh_tokens")
+	_, err := s.db.NewUpdate().Model((*refreshTokenModel)(nil)).ModelTableExpr(tableExpr, tableArgs...).Set("revoked = ?", true).Where("admin_id = ? AND token_hash = ?", adminID, tokenHash).Exec(ctx)
+	return err
+}
+
+func (s *PostgresStore) RevokeAllRefreshTokens(ctx context.Context, adminID string) error {
+	ctx, cancel := operationContext(ctx, 5*time.Second)
+	defer cancel()
+	tableExpr, tableArgs := s.modelTableExpr("refresh_tokens")
+	_, err := s.db.NewUpdate().Model((*refreshTokenModel)(nil)).ModelTableExpr(tableExpr, tableArgs...).Set("revoked = ?", true).Where("admin_id = ?", adminID).Exec(ctx)
 	return err
 }
 
@@ -633,13 +622,23 @@ func (s *PostgresStore) GetOrCreateIdentityProfile(ctx context.Context, userID, 
 	now := time.Now().UTC()
 	username := deriveIdentityUsername(trimmedUserID, trimmedEmail)
 
-	_, err := s.exec(ctx, `
-INSERT INTO {{identity_profiles}} (id, email, username, full_name, avatar_url, created_at, updated_at)
-VALUES ($1,$2,$3,NULL,NULL,$4,$4)
-ON CONFLICT (id)
-DO UPDATE SET email=EXCLUDED.email, username=EXCLUDED.username, updated_at=EXCLUDED.updated_at
-`, trimmedUserID, trimmedEmail, username, now)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("identity_profiles")
+	profile := identityProfileModel{
+		ID:        trimmedUserID,
+		Email:     trimmedEmail,
+		Username:  username,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := s.db.NewInsert().
+		Model(&profile).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "full_name", "avatar_url", "created_at", "updated_at").
+		On("CONFLICT (id) DO UPDATE").
+		Set("email = EXCLUDED.email").
+		Set("username = EXCLUDED.username").
+		Set("updated_at = EXCLUDED.updated_at").
+		Exec(ctx); err != nil {
 		return AdminProfile{}, err
 	}
 
@@ -658,18 +657,27 @@ func (s *PostgresStore) UpsertIdentityProfile(ctx context.Context, userID, email
 	now := time.Now().UTC()
 	username := deriveIdentityUsername(trimmedUserID, trimmedEmail)
 
-	_, err := s.exec(ctx, `
-INSERT INTO {{identity_profiles}} (id, email, username, full_name, avatar_url, created_at, updated_at)
-VALUES ($1,$2,$3,$4,$5,$6,$6)
-ON CONFLICT (id)
-DO UPDATE SET
-  email=EXCLUDED.email,
-  username=EXCLUDED.username,
-  full_name=EXCLUDED.full_name,
-  avatar_url=EXCLUDED.avatar_url,
-  updated_at=EXCLUDED.updated_at
-`, trimmedUserID, trimmedEmail, username, normalizeOptionalString(fullName), normalizeOptionalString(avatarURL), now)
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("identity_profiles")
+	profile := identityProfileModel{
+		ID:        trimmedUserID,
+		Email:     trimmedEmail,
+		Username:  username,
+		FullName:  CloneOptionalString(fullName),
+		AvatarURL: CloneOptionalString(avatarURL),
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if _, err := s.db.NewInsert().
+		Model(&profile).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "full_name", "avatar_url", "created_at", "updated_at").
+		On("CONFLICT (id) DO UPDATE").
+		Set("email = EXCLUDED.email").
+		Set("username = EXCLUDED.username").
+		Set("full_name = EXCLUDED.full_name").
+		Set("avatar_url = EXCLUDED.avatar_url").
+		Set("updated_at = EXCLUDED.updated_at").
+		Exec(ctx); err != nil {
 		return AdminProfile{}, err
 	}
 
@@ -692,18 +700,12 @@ func (s *PostgresStore) AssetKeyExists(ctx context.Context, objectKey string) (b
 	if trimmedObjectKey == "" {
 		return false, nil
 	}
-	var exists bool
-	err := s.queryRow(ctx, `
-SELECT EXISTS(
-  SELECT 1
-  FROM {{content_assets}}
-  WHERE object_key=$1
-)
-`, trimmedObjectKey).Scan(&exists)
-	if err != nil {
-		return false, err
-	}
-	return exists, nil
+	tableExpr, tableArgs := s.modelTableExpr("content_assets")
+	return s.db.NewSelect().
+		Model((*contentAssetModel)(nil)).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Where("object_key = ?", trimmedObjectKey).
+		Exists(ctx)
 }
 
 func (s *PostgresStore) addContentAsset(ctx context.Context, contentType string, id string, objectKey string) error {
@@ -718,20 +720,31 @@ func (s *PostgresStore) addContentAsset(ctx context.Context, contentType string,
 		return errors.New("object key is required")
 	}
 
-	var exists bool
-	err := s.queryRow(ctx, `SELECT EXISTS(SELECT 1 FROM {{content_items}} WHERE id=$1 AND type=$2)`, trimmedID, strings.TrimSpace(contentType)).Scan(&exists)
+	itemTableExpr, itemTableArgs := s.modelTableExpr("content_items")
+	exists, err := s.db.NewSelect().
+		Model((*contentItemModel)(nil)).
+		ModelTableExpr(itemTableExpr, itemTableArgs...).
+		Where("id = ?", trimmedID).
+		Where("type = ?", strings.TrimSpace(contentType)).
+		Exists(ctx)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return ErrNotFound()
 	}
-	_, err = s.exec(ctx, `
-INSERT INTO {{content_assets}} (content_item_id, object_key, created_at)
-VALUES ($1,$2,$3)
-ON CONFLICT (content_item_id, object_key) DO NOTHING
-`, trimmedID, trimmedObjectKey, time.Now().UTC())
-	if err != nil {
+	assetTableExpr, assetTableArgs := s.modelTableExpr("content_assets")
+	asset := contentAssetModel{
+		ContentItemID: trimmedID,
+		ObjectKey:     trimmedObjectKey,
+		CreatedAt:     time.Now().UTC(),
+	}
+	if _, err := s.db.NewInsert().
+		Model(&asset).
+		ModelTableExpr(assetTableExpr, assetTableArgs...).
+		Column("content_item_id", "object_key", "created_at").
+		On("CONFLICT (content_item_id, object_key) DO NOTHING").
+		Exec(ctx); err != nil {
 		return err
 	}
 
@@ -739,20 +752,20 @@ ON CONFLICT (content_item_id, object_key) DO NOTHING
 }
 
 func (s *PostgresStore) getIdentityProfileByID(ctx context.Context, userID string) (AdminProfile, error) {
-	var profile AdminProfile
-	if err := s.queryRow(ctx, `
-SELECT id, email, username, full_name, avatar_url
-FROM {{identity_profiles}}
-WHERE id=$1
-`, strings.TrimSpace(userID)).Scan(&profile.ID, &profile.Email, &profile.Username, &profile.FullName, &profile.AvatarURL); err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("identity_profiles")
+	var profile identityProfileModel
+	if err := s.db.NewSelect().
+		Model(&profile).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "full_name", "avatar_url").
+		Where("id = ?", strings.TrimSpace(userID)).
+		Scan(ctx); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return AdminProfile{}, ErrNotFound()
 		}
 		return AdminProfile{}, err
 	}
-	profile.FullName = cloneOptionalString(profile.FullName)
-	profile.AvatarURL = cloneOptionalString(profile.AvatarURL)
-	return profile, nil
+	return adminProfileFromIdentityModel(profile), nil
 }
 
 func deriveIdentityUsername(userID string, email string) string {
@@ -769,24 +782,21 @@ func deriveIdentityUsername(userID string, email string) string {
 }
 
 func (s *PostgresStore) listAssetKeysByContentIDTx(ctx context.Context, tx bun.Tx, contentItemID string) ([]string, error) {
-	rows, err := s.txQuery(ctx, tx, `
-SELECT object_key
-FROM {{content_assets}}
-WHERE content_item_id=$1
-ORDER BY created_at ASC, object_key ASC
-`, strings.TrimSpace(contentItemID))
-	if err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("content_assets")
+	rows := make([]contentAssetModel, 0)
+	if err := tx.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("object_key").
+		Where("content_item_id = ?", strings.TrimSpace(contentItemID)).
+		OrderExpr("created_at ASC, object_key ASC").
+		Scan(ctx); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	keys := make([]string, 0)
-	for rows.Next() {
-		var key string
-		if scanErr := rows.Scan(&key); scanErr != nil {
-			continue
-		}
-		trimmed := strings.TrimSpace(key)
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		trimmed := strings.TrimSpace(row.ObjectKey)
 		if trimmed == "" {
 			continue
 		}
@@ -801,35 +811,46 @@ func (s *PostgresStore) enqueueAssetDeleteJobsTx(ctx context.Context, tx bun.Tx,
 		return nil
 	}
 
+	assetTableExpr, assetTableArgs := s.modelTableExpr("content_assets")
+	rows := make([]contentAssetModel, 0)
+	if err := tx.NewSelect().
+		Model(&rows).
+		ModelTableExpr(assetTableExpr, assetTableArgs...).
+		Column("object_key").
+		Where("object_key IN (?)", bun.In(normalizedKeys)).
+		Scan(ctx); err != nil {
+		return err
+	}
+	stillReferenced := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		stillReferenced[row.ObjectKey] = struct{}{}
+	}
+
 	now := time.Now().UTC()
 	for _, key := range normalizedKeys {
-		var stillReferenced bool
-		if err := s.txQueryRow(ctx, tx, `
-SELECT EXISTS(
-  SELECT 1
-  FROM {{content_assets}}
-  WHERE object_key=$1
-)
-`, key).Scan(&stillReferenced); err != nil {
-			return err
-		}
-		// Another content item still references this object key, so GC must not delete it.
-		if stillReferenced {
+		if _, ok := stillReferenced[key]; ok {
 			continue
 		}
-		if _, err := s.txExec(ctx, tx, `
-INSERT INTO {{asset_delete_jobs}} (
-  object_key, attempt_count, next_attempt_at, last_error, created_at, updated_at, completed_at, abandoned_at
-) VALUES ($1,0,$2,NULL,$2,$2,NULL,NULL)
-ON CONFLICT (object_key)
-DO UPDATE SET
-  attempt_count=0,
-  next_attempt_at=EXCLUDED.next_attempt_at,
-  last_error=NULL,
-  updated_at=EXCLUDED.updated_at,
-  completed_at=NULL,
-  abandoned_at=NULL
-`, key, now); err != nil {
+		jobTableExpr, jobTableArgs := s.modelTableExpr("asset_delete_jobs")
+		job := assetDeleteJobModel{
+			ObjectKey:     key,
+			AttemptCount:  0,
+			NextAttemptAt: now,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if _, err := tx.NewInsert().
+			Model(&job).
+			ModelTableExpr(jobTableExpr, jobTableArgs...).
+			Column("object_key", "attempt_count", "next_attempt_at", "last_error", "created_at", "updated_at", "completed_at", "abandoned_at").
+			On("CONFLICT (object_key) DO UPDATE").
+			Set("attempt_count = 0").
+			Set("next_attempt_at = EXCLUDED.next_attempt_at").
+			Set("last_error = NULL").
+			Set("updated_at = EXCLUDED.updated_at").
+			Set("completed_at = NULL").
+			Set("abandoned_at = NULL").
+			Exec(ctx); err != nil {
 			return err
 		}
 	}
@@ -886,49 +907,72 @@ func (s *PostgresStore) claimPendingAssetDeleteJobs(ctx context.Context, limit i
 	now := time.Now().UTC()
 	claimUntil := now.Add(2 * time.Minute)
 
-	rows, err := s.query(ctx, `
-WITH picked AS (
-  SELECT object_key
-  FROM {{asset_delete_jobs}}
-  WHERE completed_at IS NULL
-    AND abandoned_at IS NULL
-    AND next_attempt_at <= $1
-  ORDER BY next_attempt_at ASC, created_at ASC
-  LIMIT $2
-  FOR UPDATE SKIP LOCKED
-)
-UPDATE {{asset_delete_jobs}} AS jobs
-SET next_attempt_at=$3, updated_at=$1
-FROM picked
-WHERE jobs.object_key = picked.object_key
-RETURNING jobs.object_key, jobs.attempt_count
-`, now, limit, claimUntil)
+	tx, err := s.beginTx(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = tx.Rollback() }()
 
+	tableExpr, tableArgs := s.modelTableExpr("asset_delete_jobs")
+	rows := make([]assetDeleteJobModel, 0, limit)
+	if err := tx.NewSelect().
+		Model(&rows).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("object_key", "attempt_count").
+		Where("completed_at IS NULL").
+		Where("abandoned_at IS NULL").
+		Where("next_attempt_at <= ?", now).
+		OrderExpr("next_attempt_at ASC, created_at ASC").
+		Limit(limit).
+		For("UPDATE SKIP LOCKED").
+		Scan(ctx); err != nil {
+		return nil, err
+	}
+
+	keys := make([]string, 0, len(rows))
 	jobs := make([]assetDeleteJobRow, 0, limit)
-	for rows.Next() {
-		var job assetDeleteJobRow
-		if scanErr := rows.Scan(&job.ObjectKey, &job.AttemptCount); scanErr != nil {
+	for _, row := range rows {
+		objectKey := strings.TrimSpace(row.ObjectKey)
+		if objectKey == "" {
 			continue
 		}
-		job.ObjectKey = strings.TrimSpace(job.ObjectKey)
-		if job.ObjectKey == "" {
-			continue
+		keys = append(keys, objectKey)
+		jobs = append(jobs, assetDeleteJobRow{
+			ObjectKey:    objectKey,
+			AttemptCount: row.AttemptCount,
+		})
+	}
+	if len(keys) > 0 {
+		if _, err := tx.NewUpdate().
+			Model((*assetDeleteJobModel)(nil)).
+			ModelTableExpr(tableExpr, tableArgs...).
+			Set("next_attempt_at = ?", claimUntil).
+			Set("updated_at = ?", now).
+			Where("object_key IN (?)", bun.In(keys)).
+			Exec(ctx); err != nil {
+			return nil, err
 		}
-		jobs = append(jobs, job)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return jobs, nil
 }
 
 func (s *PostgresStore) markAssetDeleteJobCompleted(ctx context.Context, objectKey string) error {
-	_, err := s.exec(ctx, `
-UPDATE {{asset_delete_jobs}}
-SET completed_at=$2, updated_at=$2, last_error=NULL
-WHERE object_key=$1
-`, strings.TrimSpace(objectKey), time.Now().UTC())
+	now := time.Now().UTC()
+	tableExpr, tableArgs := s.modelTableExpr("asset_delete_jobs")
+	job := assetDeleteJobModel{
+		CompletedAt: &now,
+		UpdatedAt:   now,
+		LastError:   nil,
+	}
+	_, err := s.db.NewUpdate().
+		Model(&job).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("completed_at", "updated_at", "last_error").
+		Where("object_key = ?", strings.TrimSpace(objectKey)).
+		Exec(ctx)
 	return err
 }
 
@@ -942,20 +986,30 @@ func (s *PostgresStore) markAssetDeleteJobFailed(ctx context.Context, objectKey 
 		lastError = lastError[:2000]
 	}
 
+	tableExpr, tableArgs := s.modelTableExpr("asset_delete_jobs")
+	job := assetDeleteJobModel{
+		AttemptCount: attemptCount,
+		UpdatedAt:    now,
+		LastError:    CloneOptionalString(&lastError),
+	}
 	if abandon {
-		_, err := s.exec(ctx, `
-UPDATE {{asset_delete_jobs}}
-SET attempt_count=$2, updated_at=$3, last_error=$4, abandoned_at=$3
-WHERE object_key=$1
-`, strings.TrimSpace(objectKey), attemptCount, now, normalizeOptionalString(&lastError))
+		job.AbandonedAt = &now
+		_, err := s.db.NewUpdate().
+			Model(&job).
+			ModelTableExpr(tableExpr, tableArgs...).
+			Column("attempt_count", "updated_at", "last_error", "abandoned_at").
+			Where("object_key = ?", strings.TrimSpace(objectKey)).
+			Exec(ctx)
 		return err
 	}
 
-	_, err := s.exec(ctx, `
-UPDATE {{asset_delete_jobs}}
-SET attempt_count=$2, next_attempt_at=$3, updated_at=$4, last_error=$5
-WHERE object_key=$1
-`, strings.TrimSpace(objectKey), attemptCount, now.Add(assetDeleteBackoff(attemptCount)), now, normalizeOptionalString(&lastError))
+	job.NextAttemptAt = now.Add(assetDeleteBackoff(attemptCount))
+	_, err := s.db.NewUpdate().
+		Model(&job).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("attempt_count", "next_attempt_at", "updated_at", "last_error").
+		Where("object_key = ?", strings.TrimSpace(objectKey)).
+		Exec(ctx)
 	return err
 }
 
@@ -963,17 +1017,10 @@ func assetDeleteBackoff(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	delay := 30 * time.Second
-	for i := 1; i < attempt; i++ {
-		if delay >= 12*time.Hour {
-			return 12 * time.Hour
-		}
-		delay *= 2
-	}
-	if delay > 12*time.Hour {
+	if attempt > 11 {
 		return 12 * time.Hour
 	}
-	return delay
+	return time.Duration(30) * time.Second * time.Duration(1<<(attempt-1))
 }
 
 func normalizeAssetKeys(keys []string) []string {
@@ -998,59 +1045,114 @@ func (a adminAccountRow) toAdminProfile() AdminProfile {
 		ID:        a.ID,
 		Email:     a.Email,
 		Username:  a.Username,
-		FullName:  cloneOptionalString(a.FullName),
-		AvatarURL: cloneOptionalString(a.AvatarURL),
+		FullName:  CloneOptionalString(a.FullName),
+		AvatarURL: CloneOptionalString(a.AvatarURL),
+	}
+}
+
+func adminAccountRowFromModel(model adminAccountModel) adminAccountRow {
+	return adminAccountRow{
+		ID:           model.ID,
+		Email:        model.Email,
+		Username:     model.Username,
+		PasswordHash: model.PasswordHash,
+		FullName:     model.FullName,
+		AvatarURL:    model.AvatarURL,
+	}
+}
+
+func adminProfileFromIdentityModel(model identityProfileModel) AdminProfile {
+	return AdminProfile{
+		ID:        model.ID,
+		Email:     model.Email,
+		Username:  model.Username,
+		FullName:  CloneOptionalString(model.FullName),
+		AvatarURL: CloneOptionalString(model.AvatarURL),
+	}
+}
+
+func contentItemRowFromModel(model contentItemModel) contentItemRow {
+	return contentItemRow{
+		ID:                 model.ID,
+		Type:               model.Type,
+		OwnerID:            model.OwnerID,
+		Slug:               model.Slug,
+		Title:              model.Title,
+		Summary:            model.Summary,
+		CoverImage:         model.CoverImage,
+		Status:             model.Status,
+		PublishedAt:        model.PublishedAt,
+		CurrentVersionID:   model.CurrentVersionID,
+		PublishedVersionID: model.PublishedVersionID,
+		CreatedAt:          model.CreatedAt,
+		UpdatedAt:          model.UpdatedAt,
+	}
+}
+
+func versionRowFromModel(model contentVersionModel) versionRow {
+	return versionRow{
+		ID:                model.ID,
+		ContentItemID:     model.ContentItemID,
+		VersionNumber:     model.VersionNumber,
+		Title:             model.Title,
+		Summary:           model.Summary,
+		BodyJSON:          model.BodyJSON,
+		ChangeDescription: model.ChangeDescription,
+		CreatedAt:         model.CreatedAt,
+		CreatedBy:         model.CreatedBy,
 	}
 }
 
 func (s *PostgresStore) getFirstAdmin(ctx context.Context) (adminAccountRow, error) {
-	row := s.queryRow(ctx, `
-SELECT id, email, username, password_hash, full_name, avatar_url
-FROM {{admin_accounts}}
-ORDER BY created_at ASC
-LIMIT 1
-`)
-	return scanAdminAccount(row)
-}
-
-func (s *PostgresStore) getAdminByID(ctx context.Context, id string) (adminAccountRow, error) {
-	row := s.queryRow(ctx, `
-SELECT id, email, username, password_hash, full_name, avatar_url
-FROM {{admin_accounts}}
-WHERE id=$1
-`, strings.TrimSpace(id))
-	return scanAdminAccount(row)
-}
-
-func (s *PostgresStore) getAdminByEmail(ctx context.Context, email string) (adminAccountRow, error) {
-	row := s.queryRow(ctx, `
-SELECT id, email, username, password_hash, full_name, avatar_url
-FROM {{admin_accounts}}
-WHERE LOWER(email)=LOWER($1)
-`, strings.TrimSpace(email))
-	return scanAdminAccount(row)
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanAdminAccount(row rowScanner) (adminAccountRow, error) {
-	var account adminAccountRow
-	if err := row.Scan(
-		&account.ID,
-		&account.Email,
-		&account.Username,
-		&account.PasswordHash,
-		&account.FullName,
-		&account.AvatarURL,
-	); err != nil {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	var account adminAccountModel
+	if err := s.db.NewSelect().
+		Model(&account).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "password_hash", "full_name", "avatar_url").
+		OrderExpr("created_at ASC").
+		Limit(1).
+		Scan(ctx); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return adminAccountRow{}, ErrNotFound()
 		}
 		return adminAccountRow{}, err
 	}
-	return account, nil
+	return adminAccountRowFromModel(account), nil
+}
+
+func (s *PostgresStore) getAdminByID(ctx context.Context, id string) (adminAccountRow, error) {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	var account adminAccountModel
+	if err := s.db.NewSelect().
+		Model(&account).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "password_hash", "full_name", "avatar_url").
+		Where("id = ?", strings.TrimSpace(id)).
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return adminAccountRow{}, ErrNotFound()
+		}
+		return adminAccountRow{}, err
+	}
+	return adminAccountRowFromModel(account), nil
+}
+
+func (s *PostgresStore) getAdminByEmail(ctx context.Context, email string) (adminAccountRow, error) {
+	tableExpr, tableArgs := s.modelTableExpr("admin_accounts")
+	var account adminAccountModel
+	if err := s.db.NewSelect().
+		Model(&account).
+		ModelTableExpr(tableExpr, tableArgs...).
+		Column("id", "email", "username", "password_hash", "full_name", "avatar_url").
+		Where("LOWER(email) = LOWER(?)", strings.TrimSpace(email)).
+		Scan(ctx); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return adminAccountRow{}, ErrNotFound()
+		}
+		return adminAccountRow{}, err
+	}
+	return adminAccountRowFromModel(account), nil
 }
 
 func normalizeOptionalString(value *string) *string {
@@ -1277,198 +1379,51 @@ func isValidPostgresIdentifier(value string) bool {
 	return true
 }
 
-func quotePostgresIdentifier(value string) string {
-	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+func (s *PostgresStore) tableIdent(table string) bun.Ident {
+	if s == nil || strings.TrimSpace(s.schema) == "" {
+		return bun.Ident(defaultPostgresSchema + "." + table)
+	}
+	return bun.Ident(s.schema + "." + table)
 }
 
-func buildTableTokenReplacer(schema string) *strings.Replacer {
-	qualified := func(table string) string {
-		return quotePostgresIdentifier(schema) + "." + quotePostgresIdentifier(table)
-	}
-	return strings.NewReplacer(
-		"{{admin_accounts}}", qualified("admin_accounts"),
-		"{{identity_profiles}}", qualified("identity_profiles"),
-		"{{content_items}}", qualified("content_items"),
-		"{{content_versions}}", qualified("content_versions"),
-		"{{content_tags}}", qualified("content_tags"),
-		"{{content_item_tags}}", qualified("content_item_tags"),
-		"{{content_assets}}", qualified("content_assets"),
-		"{{asset_delete_jobs}}", qualified("asset_delete_jobs"),
-		"{{post_contents}}", qualified("post_contents"),
-		"{{project_contents}}", qualified("project_contents"),
-		"{{page_contents}}", qualified("page_contents"),
-	)
+func (s *PostgresStore) modelTableExpr(table string) (string, []any) {
+	return "? AS " + tableAlias(table), []any{s.tableIdent(table)}
 }
 
-func (s *PostgresStore) expandSQL(query string) string {
-	if s == nil || s.tableReplacer == nil || query == "" {
-		return query
+func tableAlias(table string) string {
+	switch table {
+	case "admin_accounts":
+		return "admin_account"
+	case "identity_profiles":
+		return "identity_profile"
+	case "content_items":
+		return "content_item"
+	case "content_versions":
+		return "content_version"
+	case "content_tags":
+		return "content_tag"
+	case "content_item_tags":
+		return "content_item_tag"
+	case "content_assets":
+		return "content_asset"
+	case "asset_delete_jobs":
+		return "asset_delete_job"
+	case "post_contents":
+		return "post_content"
+	case "project_contents":
+		return "project_content"
+	case "page_contents":
+		return "page_content"
+	default:
+		return table
 	}
-	return s.tableReplacer.Replace(query)
 }
 
-func normalizeSQLArgs(query string, args []any) (string, []any, error) {
-	if !pgPositionalArgPattern.MatchString(query) {
-		return query, args, nil
+func (s *PostgresStore) beginTx(ctx context.Context) (bun.Tx, error) {
+	if s == nil || s.db == nil {
+		return bun.Tx{}, errors.New("postgres store is not initialized")
 	}
-	var b strings.Builder
-	b.Grow(len(query))
-	normalizedArgs := make([]any, 0, len(args))
-	replaced := false
-	inSingleQuote := false
-	for index := 0; index < len(query); {
-		ch := query[index]
-		if !inSingleQuote && ch == '-' && index+1 < len(query) && query[index+1] == '-' {
-			end := index + 2
-			for end < len(query) && query[end] != '\n' {
-				end++
-			}
-			b.WriteString(query[index:end])
-			index = end
-			continue
-		}
-		if !inSingleQuote && ch == '/' && index+1 < len(query) && query[index+1] == '*' {
-			end := index + 2
-			for end+1 < len(query) && !(query[end] == '*' && query[end+1] == '/') {
-				end++
-			}
-			if end+1 < len(query) {
-				end += 2
-			}
-			b.WriteString(query[index:end])
-			index = end
-			continue
-		}
-		if !inSingleQuote && ch == '$' {
-			if tag, ok := readPostgresDollarQuoteTag(query[index:]); ok {
-				end := index + len(tag)
-				closeAt := strings.Index(query[end:], tag)
-				if closeAt >= 0 {
-					end += closeAt + len(tag)
-					b.WriteString(query[index:end])
-					index = end
-					continue
-				}
-			}
-		}
-		if ch == '\'' {
-			b.WriteByte(ch)
-			if inSingleQuote && index+1 < len(query) && query[index+1] == '\'' {
-				b.WriteByte(query[index+1])
-				index += 2
-				continue
-			}
-			inSingleQuote = !inSingleQuote
-			index++
-			continue
-		}
-		if inSingleQuote || ch != '$' || index+1 >= len(query) || query[index+1] < '0' || query[index+1] > '9' {
-			b.WriteByte(ch)
-			index++
-			continue
-		}
-
-		end := index + 2
-		for end < len(query) && query[end] >= '0' && query[end] <= '9' {
-			end++
-		}
-		n, err := strconv.Atoi(query[index+1 : end])
-		if err != nil || n <= 0 || n > len(args) {
-			return "", nil, fmt.Errorf("invalid sql placeholder index %q", query[index:end])
-		}
-		arg := args[n-1]
-		if bytes, ok := arg.([]byte); ok {
-			arg = string(bytes)
-		}
-		b.WriteByte('?')
-		normalizedArgs = append(normalizedArgs, arg)
-		replaced = true
-		index = end
-	}
-	if !replaced {
-		return query, args, nil
-	}
-	return b.String(), normalizedArgs, nil
-}
-
-func readPostgresDollarQuoteTag(input string) (string, bool) {
-	if input == "" || input[0] != '$' {
-		return "", false
-	}
-	for index := 1; index < len(input); index++ {
-		ch := input[index]
-		if ch == '$' {
-			return input[:index+1], true
-		}
-		isAlpha := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-		isDigit := ch >= '0' && ch <= '9'
-		if ch != '_' && !isAlpha && !isDigit {
-			return "", false
-		}
-	}
-	return "", false
-}
-
-func (s *PostgresStore) exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return nil, err
-	}
-	return s.db.ExecContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-func (s *PostgresStore) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return nil, err
-	}
-	return s.db.QueryContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-func (s *PostgresStore) queryRow(ctx context.Context, query string, args ...any) rowScanner {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return rowErr{err: err}
-	}
-	return s.db.QueryRowContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-func (s *PostgresStore) txExec(ctx context.Context, tx bun.Tx, query string, args ...any) (sql.Result, error) {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return nil, err
-	}
-	return tx.ExecContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-func (s *PostgresStore) txQuery(ctx context.Context, tx bun.Tx, query string, args ...any) (*sql.Rows, error) {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return nil, err
-	}
-	return tx.QueryContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-func (s *PostgresStore) txQueryRow(ctx context.Context, tx bun.Tx, query string, args ...any) rowScanner {
-	expanded := s.expandSQL(query)
-	normalizedQuery, normalizedArgs, err := normalizeSQLArgs(expanded, args)
-	if err != nil {
-		return rowErr{err: err}
-	}
-	return tx.QueryRowContext(ctx, normalizedQuery, normalizedArgs...)
-}
-
-type rowErr struct {
-	err error
-}
-
-func (r rowErr) Scan(dest ...any) error {
-	return r.err
+	return s.db.BeginTx(ctx, nil)
 }
 
 func encodePostSnapshot(snapshot postVersionSnapshot) ([]byte, error) {
