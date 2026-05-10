@@ -3,7 +3,6 @@ package handler
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/hyunbridge/website/backend/internal/publiccontent"
 	"github.com/hyunbridge/website/backend/internal/store"
@@ -23,11 +22,13 @@ func (h ContentHandler) ListPosts(c echo.Context) error {
 		return c.JSON(http.StatusServiceUnavailable, map[string]string{"error": "content_unavailable"})
 	}
 
-	page, _ := strconv.Atoi(c.QueryParam("page"))
-	pageSize, _ := strconv.Atoi(c.QueryParam("pageSize"))
+	page, pageSize, err := parseListPagination(c.QueryParam("page"), c.QueryParam("pageSize"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+	}
 	tagID := c.QueryParam("tagId")
 	at := c.QueryParam("at")
-	posts, err := h.content.ListPosts(c.Request().Context(), at, normalizePage(page), normalizePageSize(pageSize), tagID)
+	posts, err := h.content.ListPosts(c.Request().Context(), at, page, pageSize, tagID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound()) {
 			return c.JSON(http.StatusNotFound, map[string]string{"error": "snapshot_not_found"})

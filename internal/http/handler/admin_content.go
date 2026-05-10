@@ -1,9 +1,9 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	custommiddleware "github.com/hyunbridge/website/backend/internal/http/middleware"
@@ -11,14 +11,20 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
+type countStore interface {
+	CountPosts(ctx context.Context, includeDraft bool) (int, error)
+	CountProjects(ctx context.Context, includeDraft bool) (int, error)
+}
+
 type AdminContentHandler struct {
-	store store.EditorialAdminStore
+	store  store.EditorialAdminStore
+	counts countStore
 }
 
 const maxListPageSize = 100
 
 func NewAdminContentHandler(appStore store.EditorialAdminStore) AdminContentHandler {
-	return AdminContentHandler{store: appStore}
+	return AdminContentHandler{store: appStore, counts: appStore}
 }
 
 func requireAdminActorID(c echo.Context) (string, error) {
@@ -31,10 +37,12 @@ func requireAdminActorID(c echo.Context) (string, error) {
 
 func (h AdminContentHandler) ListPosts(c echo.Context) error {
 	includeDraft := c.QueryParam("includeDraft") == "true"
-	page, _ := strconv.Atoi(c.QueryParam("page"))
-	pageSize, _ := strconv.Atoi(c.QueryParam("pageSize"))
+	page, pageSize, err := parseListPagination(c.QueryParam("page"), c.QueryParam("pageSize"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+	}
 	tagID := c.QueryParam("tagId")
-	posts, err := h.store.ListPostDTOsFiltered(c.Request().Context(), includeDraft, normalizePage(page), normalizePageSize(pageSize), tagID)
+	posts, err := h.store.ListPostDTOsFiltered(c.Request().Context(), includeDraft, page, pageSize, tagID)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_posts"})
 	}
@@ -443,17 +451,17 @@ func (h AdminContentHandler) UnpublishProject(c echo.Context) error {
 }
 
 func (h AdminContentHandler) GetCounts(c echo.Context) error {
-	posts, err := h.store.ListPostDTOs(c.Request().Context(), true)
+	posts, err := h.counts.CountPosts(c.Request().Context(), true)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_posts"})
 	}
-	projects, err := h.store.ListProjectDTOs(c.Request().Context(), true)
+	projects, err := h.counts.CountProjects(c.Request().Context(), true)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "failed_to_load_projects"})
 	}
 	return c.JSON(http.StatusOK, map[string]int{
-		"postCount":    len(posts),
-		"projectCount": len(projects),
+		"postCount":    posts,
+		"projectCount": projects,
 	})
 }
 
@@ -502,21 +510,4 @@ func (h AdminContentHandler) DeleteTag(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, map[string]string{"error": "tag_not_found"})
 	}
 	return c.JSON(http.StatusOK, map[string]bool{"ok": true})
-}
-
-func normalizePage(page int) int {
-	if page < 0 {
-		return 0
-	}
-	return page
-}
-
-func normalizePageSize(pageSize int) int {
-	if pageSize < 0 {
-		return 0
-	}
-	if pageSize > maxListPageSize {
-		return maxListPageSize
-	}
-	return pageSize
 }
