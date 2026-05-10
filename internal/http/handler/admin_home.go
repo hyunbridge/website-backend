@@ -3,7 +3,6 @@ package handler
 import (
 	"net/http"
 
-	custommiddleware "github.com/hyunbridge/website/backend/internal/http/middleware"
 	"github.com/hyunbridge/website/backend/internal/store"
 	"github.com/labstack/echo/v4"
 )
@@ -14,14 +13,6 @@ type AdminHomeHandler struct {
 
 func NewAdminHomeHandler(appStore store.HomeAdminStore) AdminHomeHandler {
 	return AdminHomeHandler{store: appStore}
-}
-
-func requireHomeAdminActorID(c echo.Context) (string, error) {
-	actor, ok := custommiddleware.AdminActorFromContext(c)
-	if !ok || actor.UserID == "" {
-		return "", c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-	}
-	return actor.UserID, nil
 }
 
 func (h AdminHomeHandler) GetHome(c echo.Context) error {
@@ -37,7 +28,7 @@ func (h AdminHomeHandler) SaveHome(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	actorID, actorErr := requireHomeAdminActorID(c)
+	actorID, actorErr := requireAdminActorID(c)
 	if actorErr != nil {
 		return actorErr
 	}
@@ -55,7 +46,7 @@ func (h AdminHomeHandler) SaveHomeVersion(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	actorID, actorErr := requireHomeAdminActorID(c)
+	actorID, actorErr := requireAdminActorID(c)
 	if actorErr != nil {
 		return actorErr
 	}
@@ -67,7 +58,7 @@ func (h AdminHomeHandler) SaveHomeVersion(c echo.Context) error {
 }
 
 func (h AdminHomeHandler) PublishHomeVersion(c echo.Context) error {
-	actorID, actorErr := requireHomeAdminActorID(c)
+	actorID, actorErr := requireAdminActorID(c)
 	if actorErr != nil {
 		return actorErr
 	}
@@ -89,7 +80,7 @@ func (h AdminHomeHandler) RestoreVersion(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 	}
-	actorID, actorErr := requireHomeAdminActorID(c)
+	actorID, actorErr := requireAdminActorID(c)
 	if actorErr != nil {
 		return actorErr
 	}

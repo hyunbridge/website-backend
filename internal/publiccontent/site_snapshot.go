@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/hyunbridge/website/backend/internal/store"
+	"github.com/hyunbridge/website/backend/internal/util"
 )
 
 type SiteSnapshot struct {
@@ -77,13 +78,13 @@ func clonePosts(posts []store.PostDTO) []store.PostDTO {
 	items := make([]store.PostDTO, 0, len(posts))
 	for _, post := range posts {
 		copyPost := post
-		copyPost.CoverImage = cloneOptionalString(post.CoverImage)
-		copyPost.PublishedAt = cloneOptionalString(post.PublishedAt)
-		copyPost.PublishedVersionID = cloneOptionalString(post.PublishedVersionID)
-		copyPost.CurrentVersionID = cloneOptionalString(post.CurrentVersionID)
+		copyPost.CoverImage = util.CloneOptionalString(post.CoverImage)
+		copyPost.PublishedAt = util.CloneOptionalString(post.PublishedAt)
+		copyPost.PublishedVersionID = util.CloneOptionalString(post.PublishedVersionID)
+		copyPost.CurrentVersionID = util.CloneOptionalString(post.CurrentVersionID)
 		copyPost.Author = store.AuthorDTO{
 			FullName:  post.Author.FullName,
-			AvatarURL: cloneOptionalString(post.Author.AvatarURL),
+			AvatarURL: util.CloneOptionalString(post.Author.AvatarURL),
 		}
 		if len(post.Tags) > 0 {
 			copyPost.Tags = append([]store.TagDTO{}, post.Tags...)
@@ -109,13 +110,13 @@ func cloneProjects(projects []store.ProjectDTO) []store.ProjectDTO {
 	items := make([]store.ProjectDTO, 0, len(projects))
 	for _, project := range projects {
 		copyProject := project
-		copyProject.CoverImage = cloneOptionalString(project.CoverImage)
-		copyProject.PublishedAt = cloneOptionalString(project.PublishedAt)
-		copyProject.PublishedVersionID = cloneOptionalString(project.PublishedVersionID)
-		copyProject.CurrentVersionID = cloneOptionalString(project.CurrentVersionID)
+		copyProject.CoverImage = util.CloneOptionalString(project.CoverImage)
+		copyProject.PublishedAt = util.CloneOptionalString(project.PublishedAt)
+		copyProject.PublishedVersionID = util.CloneOptionalString(project.PublishedVersionID)
+		copyProject.CurrentVersionID = util.CloneOptionalString(project.CurrentVersionID)
 		copyProject.Owner = store.AuthorDTO{
 			FullName:  project.Owner.FullName,
-			AvatarURL: cloneOptionalString(project.Owner.AvatarURL),
+			AvatarURL: util.CloneOptionalString(project.Owner.AvatarURL),
 		}
 		if len(project.Tags) > 0 {
 			copyProject.Tags = append([]store.TagDTO{}, project.Tags...)
@@ -137,11 +138,11 @@ func cloneHomeDocument(document *store.HomeDocumentDTO) *store.HomeDocumentDTO {
 		return nil
 	}
 	copyDocument := *document
-	copyDocument.UpdatedAt = cloneOptionalString(document.UpdatedAt)
-	copyDocument.PublishedAt = cloneOptionalString(document.PublishedAt)
-	copyDocument.CurrentVersionID = cloneOptionalString(document.CurrentVersionID)
-	copyDocument.PublishedVersionID = cloneOptionalString(document.PublishedVersionID)
-	copyDocument.Data = cloneMapAny(document.Data)
+	copyDocument.UpdatedAt = util.CloneOptionalString(document.UpdatedAt)
+	copyDocument.PublishedAt = util.CloneOptionalString(document.PublishedAt)
+	copyDocument.CurrentVersionID = util.CloneOptionalString(document.CurrentVersionID)
+	copyDocument.PublishedVersionID = util.CloneOptionalString(document.PublishedVersionID)
+	copyDocument.Data = util.CloneMapAny(document.Data)
 	if len(document.Notices) > 0 {
 		copyDocument.Notices = make([]map[string]string, 0, len(document.Notices))
 		for _, notice := range document.Notices {
@@ -159,47 +160,4 @@ func cloneHomeDocument(document *store.HomeDocumentDTO) *store.HomeDocumentDTO {
 		copyDocument.Notices = []map[string]string{}
 	}
 	return &copyDocument
-}
-
-func cloneMapAny(values map[string]any) map[string]any {
-	if values == nil {
-		return nil
-	}
-	cloned := make(map[string]any, len(values))
-	for key, value := range values {
-		cloned[key] = cloneAny(value)
-	}
-	return cloned
-}
-
-func cloneAny(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		return cloneMapAny(typed)
-	case []any:
-		cloned := make([]any, len(typed))
-		for index, item := range typed {
-			cloned[index] = cloneAny(item)
-		}
-		return cloned
-	case []map[string]any:
-		cloned := make([]map[string]any, len(typed))
-		for index, item := range typed {
-			cloned[index] = cloneMapAny(item)
-		}
-		return cloned
-	default:
-		return typed
-	}
-}
-
-func cloneOptionalString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	copied := strings.TrimSpace(*value)
-	if copied == "" {
-		return nil
-	}
-	return &copied
 }

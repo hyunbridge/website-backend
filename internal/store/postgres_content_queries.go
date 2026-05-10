@@ -406,8 +406,8 @@ func (s *PostgresStore) listPointerStateRows(ctx context.Context, contentType st
 	for _, row := range rows {
 		states = append(states, PublishPointerState{
 			ID:                 row.ID,
-			CurrentVersionID:   cloneOptionalString(row.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(row.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(row.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(row.PublishedVersionID),
 			PublishedAt:        toRFC3339Ptr(row.PublishedAt),
 		})
 	}

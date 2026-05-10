@@ -41,8 +41,8 @@ func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
 			Status:             item.Status,
 			UpdatedAt:          toRFC3339Ptr(item.UpdatedAtPtr()),
 			PublishedAt:        toRFC3339Ptr(item.PublishedAt),
-			CurrentVersionID:   cloneOptionalString(item.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(item.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(item.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(item.PublishedVersionID),
 			Data:               nil,
 			Notices:            []map[string]string{},
 		}
@@ -55,8 +55,8 @@ func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
 			Status:             item.Status,
 			UpdatedAt:          toRFC3339Ptr(item.UpdatedAtPtr()),
 			PublishedAt:        toRFC3339Ptr(item.PublishedAt),
-			CurrentVersionID:   cloneOptionalString(item.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(item.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(item.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(item.PublishedVersionID),
 			Data:               nil,
 			Notices:            []map[string]string{},
 		}
@@ -67,8 +67,8 @@ func (s *PostgresStore) GetHomeDocument(ctx context.Context) HomeDocumentDTO {
 		Status:             item.Status,
 		UpdatedAt:          toRFC3339Ptr(item.UpdatedAtPtr()),
 		PublishedAt:        toRFC3339Ptr(item.PublishedAt),
-		CurrentVersionID:   cloneOptionalString(item.CurrentVersionID),
-		PublishedVersionID: cloneOptionalString(item.PublishedVersionID),
+		CurrentVersionID:   CloneOptionalString(item.CurrentVersionID),
+		PublishedVersionID: CloneOptionalString(item.PublishedVersionID),
 		Data:               decodeMapBody(version.BodyJSON),
 		Notices:            []map[string]string{},
 	}
@@ -94,8 +94,8 @@ func (s *PostgresStore) GetPublishedHomeDocument(ctx context.Context) (HomeDocum
 		Status:             item.Status,
 		UpdatedAt:          toRFC3339Ptr(item.UpdatedAtPtr()),
 		PublishedAt:        toRFC3339Ptr(item.PublishedAt),
-		CurrentVersionID:   cloneOptionalString(item.CurrentVersionID),
-		PublishedVersionID: cloneOptionalString(item.PublishedVersionID),
+		CurrentVersionID:   CloneOptionalString(item.CurrentVersionID),
+		PublishedVersionID: CloneOptionalString(item.PublishedVersionID),
 		Data:               decodeMapBody(version.BodyJSON),
 		Notices:            []map[string]string{},
 	}, nil
@@ -151,8 +151,8 @@ func (s *PostgresStore) SaveHomeDraft(ctx context.Context, userID string, data m
 			Title:             "Homepage",
 			Summary:           strPtr(summary),
 			BodyJSON:          payload,
-			CreatedBy:         normalizeOptionalString(strPtr(userID)),
-			ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+			CreatedBy:         CloneOptionalString(strPtr(userID)),
+			ChangeDescription: CloneOptionalString(strPtr(changeDescription)),
 			CreatedAt:         now,
 		}); err != nil {
 			return HomeDocumentDTO{}, err
@@ -196,8 +196,8 @@ func (s *PostgresStore) SaveHomeDraft(ctx context.Context, userID string, data m
 				Title:             "Homepage",
 				Summary:           strPtr(summary),
 				BodyJSON:          payload,
-				CreatedBy:         normalizeOptionalString(strPtr(userID)),
-				ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+				CreatedBy:         CloneOptionalString(strPtr(userID)),
+				ChangeDescription: CloneOptionalString(strPtr(changeDescription)),
 				CreatedAt:         now,
 			}); err != nil {
 				return HomeDocumentDTO{}, err
@@ -278,10 +278,10 @@ func (s *PostgresStore) SaveHomeVersion(ctx context.Context, userID string, chan
 		SnapshotStatus:    StatusDraft,
 		BodyFormat:        BodyFormatJSON,
 		Title:             currentVersion.Title,
-		Summary:           cloneOptionalString(currentVersion.Summary),
+		Summary:           CloneOptionalString(currentVersion.Summary),
 		BodyJSON:          currentVersion.BodyJSON,
-		CreatedBy:         normalizeOptionalString(strPtr(userID)),
-		ChangeDescription: normalizeOptionalString(strPtr(changeDescription)),
+		CreatedBy:         CloneOptionalString(strPtr(userID)),
+		ChangeDescription: CloneOptionalString(strPtr(changeDescription)),
 		CreatedAt:         now,
 	}); err != nil {
 		return HomeDocumentDTO{}, err
@@ -323,8 +323,8 @@ func (s *PostgresStore) ListHomeVersions(ctx context.Context) []HomeVersionDTO {
 			Title:             version.Title,
 			Data:              decodeMapBody(version.BodyJSON),
 			Notices:           []map[string]string{},
-			Summary:           cloneOptionalString(version.Summary),
-			ChangeDescription: cloneOptionalString(version.ChangeDescription),
+			Summary:           CloneOptionalString(version.Summary),
+			ChangeDescription: CloneOptionalString(version.ChangeDescription),
 			CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 			CreatedBy:         deref(version.CreatedBy, ""),
 		})
@@ -428,8 +428,8 @@ func (s *PostgresStore) GetHomeVersionByID(ctx context.Context, versionID string
 		Title:             version.Title,
 		Data:              decodeMapBody(version.BodyJSON),
 		Notices:           []map[string]string{},
-		Summary:           cloneOptionalString(version.Summary),
-		ChangeDescription: cloneOptionalString(version.ChangeDescription),
+		Summary:           CloneOptionalString(version.Summary),
+		ChangeDescription: CloneOptionalString(version.ChangeDescription),
 		CreatedAt:         version.CreatedAt.UTC().Format(time.RFC3339),
 		CreatedBy:         deref(version.CreatedBy, ""),
 	}, nil
@@ -459,8 +459,8 @@ func (s *PostgresStore) CapturePublishedPointerSnapshot() PublishPointerSnapshot
 	if homeErr == nil {
 		snapshot.Home = PublishPointerState{
 			ID:                 homeItem.ID,
-			CurrentVersionID:   cloneOptionalString(homeItem.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(homeItem.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(homeItem.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(homeItem.PublishedVersionID),
 			PublishedAt:        toRFC3339Ptr(homeItem.PublishedAt),
 		}
 	}
@@ -481,8 +481,8 @@ func (s *PostgresStore) RestorePublishedPointerSnapshot(snapshot PublishPointerS
 	for _, state := range snapshot.Posts {
 		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
 			ID:                 state.ID,
-			CurrentVersionID:   cloneOptionalString(state.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(state.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(state.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(state.PublishedVersionID),
 			PublishedAt:        fromRFC3339Ptr(state.PublishedAt),
 			Status:             statusFromPublishedVersion(state.PublishedVersionID),
 			UpdatedAt:          time.Now().UTC(),
@@ -494,8 +494,8 @@ func (s *PostgresStore) RestorePublishedPointerSnapshot(snapshot PublishPointerS
 	for _, state := range snapshot.Projects {
 		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
 			ID:                 state.ID,
-			CurrentVersionID:   cloneOptionalString(state.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(state.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(state.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(state.PublishedVersionID),
 			PublishedAt:        fromRFC3339Ptr(state.PublishedAt),
 			Status:             statusFromPublishedVersion(state.PublishedVersionID),
 			UpdatedAt:          time.Now().UTC(),
@@ -507,8 +507,8 @@ func (s *PostgresStore) RestorePublishedPointerSnapshot(snapshot PublishPointerS
 	if strings.TrimSpace(snapshot.Home.ID) != "" {
 		if err := s.updateContentItemByTypeTx(ctx, tx, contentItemModel{
 			ID:                 snapshot.Home.ID,
-			CurrentVersionID:   cloneOptionalString(snapshot.Home.CurrentVersionID),
-			PublishedVersionID: cloneOptionalString(snapshot.Home.PublishedVersionID),
+			CurrentVersionID:   CloneOptionalString(snapshot.Home.CurrentVersionID),
+			PublishedVersionID: CloneOptionalString(snapshot.Home.PublishedVersionID),
 			PublishedAt:        fromRFC3339Ptr(snapshot.Home.PublishedAt),
 			Status:             statusFromPublishedVersion(snapshot.Home.PublishedVersionID),
 			UpdatedAt:          time.Now().UTC(),

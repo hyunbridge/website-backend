@@ -3,6 +3,8 @@ package contentstate
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/hyunbridge/website/backend/internal/util"
 )
 
 type HomePublishState struct {
@@ -28,18 +30,7 @@ func normalizeHomePublishState(state HomePublishState) HomePublishState {
 	if state.Status == "" {
 		state.Status = "draft"
 	}
-	state.PublishedVersionID = trimOptionalString(state.PublishedVersionID)
-	state.PublishedAt = trimOptionalString(state.PublishedAt)
+	state.PublishedVersionID = util.CloneOptionalString(state.PublishedVersionID)
+	state.PublishedAt = util.CloneOptionalString(state.PublishedAt)
 	return state
-}
-
-func trimOptionalString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(*value)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
 }

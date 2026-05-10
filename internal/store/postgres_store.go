@@ -1155,16 +1155,6 @@ func (s *PostgresStore) getAdminByEmail(ctx context.Context, email string) (admi
 	return adminAccountRowFromModel(account), nil
 }
 
-func normalizeOptionalString(value *string) *string {
-	if value == nil {
-		return nil
-	}
-	trimmed := strings.TrimSpace(*value)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
-}
 
 func toRFC3339Ptr(value *time.Time) *string {
 	if value == nil {
