@@ -86,16 +86,16 @@ func TestRequireAdminJWTRejectsMissingToken(t *testing.T) {
 }
 
 func TestBearerTokenAcceptsCaseInsensitiveScheme(t *testing.T) {
-	token, ok := bearerToken("bearer token-value")
+	token, ok := BearerToken("bearer token-value")
 	if !ok || token != "token-value" {
-		t.Fatalf("bearerToken() = %q, %v, want token-value, true", token, ok)
+		t.Fatalf("BearerToken() = %q, %v, want token-value, true", token, ok)
 	}
 }
 
 func TestBearerTokenRejectsMalformedHeader(t *testing.T) {
 	for _, header := range []string{"", "Bearer", "Bearer ", "Basic token", "Bearer token extra"} {
-		if token, ok := bearerToken(header); ok {
-			t.Fatalf("bearerToken(%q) = %q, true, want false", header, token)
+		if token, ok := BearerToken(header); ok {
+			t.Fatalf("BearerToken(%q) = %q, true, want false", header, token)
 		}
 	}
 }
@@ -117,6 +117,92 @@ func TestRequireAdminJWTOrBridgeAllowsBridgeSecret(t *testing.T) {
 		}
 		if actor.UserID != "user-1" || actor.Email != "user@example.com" || actor.AuthType != "bridge" {
 			t.Fatalf("AdminActorFromContext() = %#v, want bridge actor", actor)
+		}
+		return c.NoContent(http.StatusOK)
+	})
+
+	if err := next(c); err != nil {
+		t.Fatalf("middleware returned error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestRequireAdminJWTOrBridgeFallsBackToJWTWhenBridgeSecretIsInvalid(t *testing.T) {
+	cfg := config.Config{
+		AdminBridgeSecret: "bridge-secret",
+		JWTSecret:         "test-secret",
+		JWTIssuer:         "issuer",
+		JWTAudience:       "audience",
+		AccessTokenTTL:    time.Hour,
+	}
+	token, err := auth.NewTokenService(cfg).IssueAdminToken(store.AdminProfile{
+		ID:       "admin-2",
+		Email:    "admin2@example.com",
+		Username: "admin",
+	})
+	if err != nil {
+		t.Fatalf("IssueAdminToken() error = %v", err)
+	}
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Admin-Bridge-Secret", "invalid-bridge-secret")
+	req.Header.Set(echo.HeaderAuthorization, "Bearer "+token.AccessToken)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	next := RequireAdminJWTOrBridge(cfg)(func(c echo.Context) error {
+		actor, ok := AdminActorFromContext(c)
+		if !ok {
+			t.Fatalf("AdminActorFromContext() ok = false, want true")
+		}
+		if actor.UserID != "admin-2" || actor.Email != "admin2@example.com" || actor.AuthType != "jwt" {
+			t.Fatalf("AdminActorFromContext() = %#v, want jwt actor", actor)
+		}
+		return c.NoContent(http.StatusOK)
+	})
+
+	if err := next(c); err != nil {
+		t.Fatalf("middleware returned error: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+}
+
+func TestOptionalAdminJWTOrBridgeFallsBackToJWTWhenBridgeSecretIsInvalid(t *testing.T) {
+	cfg := config.Config{
+		AdminBridgeSecret: "bridge-secret",
+		JWTSecret:         "test-secret",
+		JWTIssuer:         "issuer",
+		JWTAudience:       "audience",
+		AccessTokenTTL:    time.Hour,
+	}
+	token, err := auth.NewTokenService(cfg).IssueAdminToken(store.AdminProfile{
+		ID:       "admin-3",
+		Email:    "admin3@example.com",
+		Username: "admin",
+	})
+	if err != nil {
+		t.Fatalf("IssueAdminToken() error = %v", err)
+	}
+
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("X-Admin-Bridge-Secret", "invalid-bridge-secret")
+	req.Header.Set(echo.HeaderAuthorization, "Bearer "+token.AccessToken)
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+
+	next := OptionalAdminJWTOrBridge(cfg)(func(c echo.Context) error {
+		actor, ok := AdminActorFromContext(c)
+		if !ok {
+			t.Fatalf("AdminActorFromContext() ok = false, want true")
+		}
+		if actor.UserID != "admin-3" || actor.Email != "admin3@example.com" || actor.AuthType != "jwt" {
+			t.Fatalf("AdminActorFromContext() = %#v, want jwt actor", actor)
 		}
 		return c.NoContent(http.StatusOK)
 	})

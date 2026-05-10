@@ -142,7 +142,6 @@ func TestFilterAllowedDeleteKeysRequiresKnownAssetOrActorAvatar(t *testing.T) {
 }
 
 func TestTokenFromAuthorization(t *testing.T) {
-	e := echo.New()
 	tests := []struct {
 		name   string
 		header string
@@ -152,29 +151,22 @@ func TestTokenFromAuthorization(t *testing.T) {
 		{name: "lowercase bearer", header: "bearer header-token", want: "header-token"},
 		{name: "extra token chunk", header: "Bearer header-token extra", want: ""},
 		{name: "embedded whitespace", header: "Bearer header token", want: ""},
-		{name: "extra spaces", header: "Bearer  header-token", want: ""},
+		{name: "extra spaces", header: "Bearer  header-token", want: "header-token"},
 		{name: "tab separator", header: "Bearer\theader-token", want: ""},
 		{name: "wrong scheme", header: "Basic header-token", want: ""},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
-			req.Header.Set(echo.HeaderAuthorization, tc.header)
-			rec := httptest.NewRecorder()
-			c := e.NewContext(req, rec)
-
-			if got := tokenFromAuthorization(c); got != tc.want {
-				t.Fatalf("tokenFromAuthorization() = %q, want %q", got, tc.want)
+			got, _ := custommiddleware.BearerToken(tc.header)
+			if got != tc.want {
+				t.Fatalf("BearerToken() = %q, want %q", got, tc.want)
 			}
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/?token=query-token", nil)
-	rec := httptest.NewRecorder()
-	c := e.NewContext(req, rec)
-	if got := tokenFromAuthorization(c); got != "" {
-		t.Fatalf("tokenFromAuthorization() = %q, want empty token from query string", got)
+	if token, ok := custommiddleware.BearerToken(""); ok || token != "" {
+		t.Fatalf("BearerToken(\"\") = %q, %v, want \"\", false", token, ok)
 	}
 }
 

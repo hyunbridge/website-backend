@@ -183,8 +183,8 @@ func (h InfrastructureHandler) CheckProtectedEmail(c echo.Context) error {
 	if h.cfg.ProtectedEmailTokenSecret == "" {
 		return c.JSON(http.StatusOK, map[string]any{"success": false, "verified": false})
 	}
-	token := tokenFromAuthorization(c)
-	if token == "" {
+	token, ok := custommiddleware.BearerToken(c.Request().Header.Get(echo.HeaderAuthorization))
+	if !ok || token == "" {
 		return c.JSON(http.StatusBadRequest, map[string]any{"success": false})
 	}
 	claims := jwt.MapClaims{}
@@ -311,21 +311,6 @@ func normalizeContentType(value string) string {
 		normalized = strings.TrimSpace(normalized[:semi])
 	}
 	return normalized
-}
-
-func tokenFromAuthorization(c echo.Context) string {
-	authHeader := strings.TrimSpace(c.Request().Header.Get(echo.HeaderAuthorization))
-	if authHeader == "" {
-		return ""
-	}
-	scheme, token, ok := strings.Cut(authHeader, " ")
-	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return ""
-	}
-	if token == "" || token != strings.TrimSpace(token) || strings.ContainsAny(token, " \t\r\n") {
-		return ""
-	}
-	return token
 }
 
 func normalizeObjectKey(value string) string {

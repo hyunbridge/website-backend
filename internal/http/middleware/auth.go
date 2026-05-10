@@ -48,7 +48,18 @@ func RequireAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 			bridgeSecret := strings.TrimSpace(request.Header.Get("X-Admin-Bridge-Secret"))
 			if bridgeSecret != "" {
 				if !secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
-					return c.JSON(http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+					claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
+					if err != nil {
+						return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
+					}
+
+					c.Set(adminClaimsContextKey, claims)
+					c.Set(adminActorContextKey, AdminActor{
+						UserID:   strings.TrimSpace(claims.Subject),
+						Email:    strings.TrimSpace(claims.Email),
+						AuthType: "jwt",
+					})
+					return next(c)
 				}
 
 				userID := strings.TrimSpace(request.Header.Get("X-Admin-User-Id"))
@@ -88,6 +99,15 @@ func OptionalAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 			bridgeSecret := strings.TrimSpace(request.Header.Get("X-Admin-Bridge-Secret"))
 			if bridgeSecret != "" {
 				if !secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
+					claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
+					if err == nil {
+						c.Set(adminClaimsContextKey, claims)
+						c.Set(adminActorContextKey, AdminActor{
+							UserID:   strings.TrimSpace(claims.Subject),
+							Email:    strings.TrimSpace(claims.Email),
+							AuthType: "jwt",
+						})
+					}
 					return next(c)
 				}
 
@@ -148,14 +168,14 @@ func AdminClaimsFromContext(c echo.Context) (auth.AdminClaims, bool) {
 }
 
 func parseAdminClaims(cfg config.Config, authHeader string) (auth.AdminClaims, error) {
-	tokenString, ok := bearerToken(authHeader)
+	tokenString, ok := BearerToken(authHeader)
 	if !ok {
 		return auth.AdminClaims{}, errors.New("missing_or_invalid_authorization_header")
 	}
 	return auth.ParseAdminToken(cfg, tokenString)
 }
 
-func bearerToken(authHeader string) (string, bool) {
+func BearerToken(authHeader string) (string, bool) {
 	scheme, token, ok := strings.Cut(strings.TrimSpace(authHeader), " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
 		return "", false
