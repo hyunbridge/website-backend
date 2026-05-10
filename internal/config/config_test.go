@@ -75,6 +75,28 @@ func TestValidateForServerRequiresProtectedEmailTokenSecretWhenProtectedEmailCon
 	}
 }
 
+func TestValidateForServerRejectsIdleConnsGreaterThanOpenConns(t *testing.T) {
+	cfg := Config{
+		PostgresDSN:            testPostgresDSN,
+		AppEnv:                 "development",
+		JWTSecret:              testJWTSecret,
+		AccessTokenTTL:         time.Hour,
+		RefreshTokenTTL:        time.Hour,
+		ProtectedEmailTokenTTL: 30 * time.Minute,
+		PostgresMaxOpenConns:   2,
+		PostgresMaxIdleConns:   3,
+		AssetGCInterval:        time.Minute,
+		AssetGCBatchSize:       1,
+		AssetGCMaxAttempts:     1,
+		AssetMaxUploadBytes:    1024,
+		CORSAllowedOrigins:     []string{"http://localhost:3000"},
+	}
+
+	if err := cfg.ValidateForServer(); err == nil {
+		t.Fatalf("ValidateForServer() error = nil, want non-nil")
+	}
+}
+
 func TestValidateForServerTrimsProtectedEmailBeforeRequiringTokenSecret(t *testing.T) {
 	cfg := Config{
 		PostgresDSN:            testPostgresDSN,

@@ -118,6 +118,9 @@ func (cfg Config) ValidateForServer() error {
 	if cfg.PostgresMaxIdleConns < 0 {
 		return fmt.Errorf("POSTGRES_MAX_IDLE_CONNS must be greater than or equal to 0")
 	}
+	if cfg.PostgresMaxOpenConns > 0 && cfg.PostgresMaxIdleConns > cfg.PostgresMaxOpenConns {
+		return fmt.Errorf("POSTGRES_MAX_IDLE_CONNS must be less than or equal to POSTGRES_MAX_OPEN_CONNS")
+	}
 	if cfg.PostgresConnMaxLifetime < 0 {
 		return fmt.Errorf("POSTGRES_CONN_MAX_LIFETIME must be greater than or equal to 0")
 	}
