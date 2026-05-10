@@ -1,3 +1,5 @@
+// Package middleware provides Echo middleware for admin JWT authentication,
+// bridge-secret-based access, and snapshot query authorization.
 package middleware
 
 import (
@@ -14,6 +16,14 @@ import (
 const (
 	adminActorContextKey  = "admin_actor"
 	adminClaimsContextKey = "admin_claims"
+	authTypeJWT           = "jwt"
+	authTypeBridge        = "bridge"
+)
+
+const (
+	ErrMsgMissingAuthHeader    = "missing_or_invalid_authorization_header"
+	ErrMsgMissingBridgeUser    = "missing_bridge_user"
+	ErrMsgSnapshotAuthRequired = "snapshot_auth_required"
 )
 
 type AdminActor struct {
@@ -25,17 +35,9 @@ type AdminActor struct {
 func RequireAdminJWT(cfg config.Config) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			claims, err := parseAdminClaims(cfg, c.Request().Header.Get("Authorization"))
-			if err != nil {
-				return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			if err := setJWTAdminActor(c, cfg); err != nil {
+				return unauthorized(c, err)
 			}
-
-			c.Set(adminClaimsContextKey, claims)
-			c.Set(adminActorContextKey, AdminActor{
-				UserID:   strings.TrimSpace(claims.Subject),
-				Email:    strings.TrimSpace(claims.Email),
-				AuthType: "jwt",
-			})
 			return next(c)
 		}
 	}
@@ -46,47 +48,16 @@ func RequireAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 		return func(c echo.Context) error {
 			request := c.Request()
 			bridgeSecret := strings.TrimSpace(request.Header.Get("X-Admin-Bridge-Secret"))
-			if bridgeSecret != "" {
-				if !secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
-					claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
-					if err != nil {
-						return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
-					}
-
-					c.Set(adminClaimsContextKey, claims)
-					c.Set(adminActorContextKey, AdminActor{
-						UserID:   strings.TrimSpace(claims.Subject),
-						Email:    strings.TrimSpace(claims.Email),
-						AuthType: "jwt",
-					})
-					return next(c)
+			if bridgeSecret != "" && secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
+				if err := setBridgeAdminActor(c, true); err != nil {
+					return unauthorized(c, err)
 				}
-
-				userID := strings.TrimSpace(request.Header.Get("X-Admin-User-Id"))
-				email := strings.TrimSpace(request.Header.Get("X-Admin-User-Email"))
-				if userID == "" {
-					return c.JSON(http.StatusUnauthorized, map[string]string{"error": "missing_bridge_user"})
-				}
-
-				c.Set(adminActorContextKey, AdminActor{
-					UserID:   userID,
-					Email:    email,
-					AuthType: "bridge",
-				})
 				return next(c)
 			}
 
-			claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
-			if err != nil {
-				return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
+			if err := setJWTAdminActor(c, cfg); err != nil {
+				return unauthorized(c, err)
 			}
-
-			c.Set(adminClaimsContextKey, claims)
-			c.Set(adminActorContextKey, AdminActor{
-				UserID:   strings.TrimSpace(claims.Subject),
-				Email:    strings.TrimSpace(claims.Email),
-				AuthType: "jwt",
-			})
 			return next(c)
 		}
 	}
@@ -97,42 +68,12 @@ func OptionalAdminJWTOrBridge(cfg config.Config) echo.MiddlewareFunc {
 		return func(c echo.Context) error {
 			request := c.Request()
 			bridgeSecret := strings.TrimSpace(request.Header.Get("X-Admin-Bridge-Secret"))
-			if bridgeSecret != "" {
-				if !secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
-					claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
-					if err == nil {
-						c.Set(adminClaimsContextKey, claims)
-						c.Set(adminActorContextKey, AdminActor{
-							UserID:   strings.TrimSpace(claims.Subject),
-							Email:    strings.TrimSpace(claims.Email),
-							AuthType: "jwt",
-						})
-					}
-					return next(c)
-				}
-
-				userID := strings.TrimSpace(request.Header.Get("X-Admin-User-Id"))
-				email := strings.TrimSpace(request.Header.Get("X-Admin-User-Email"))
-				if userID != "" {
-					c.Set(adminActorContextKey, AdminActor{
-						UserID:   userID,
-						Email:    email,
-						AuthType: "bridge",
-					})
-				}
+			if bridgeSecret != "" && secretsEqual(cfg.AdminBridgeSecret, bridgeSecret) {
+				_ = setBridgeAdminActor(c, false)
 				return next(c)
 			}
 
-			claims, err := parseAdminClaims(cfg, request.Header.Get("Authorization"))
-			if err == nil {
-				c.Set(adminClaimsContextKey, claims)
-				c.Set(adminActorContextKey, AdminActor{
-					UserID:   strings.TrimSpace(claims.Subject),
-					Email:    strings.TrimSpace(claims.Email),
-					AuthType: "jwt",
-				})
-			}
-
+			_ = setJWTAdminActor(c, cfg)
 			return next(c)
 		}
 	}
@@ -152,7 +93,7 @@ func RequireAdminForSnapshotQuery(param string) echo.MiddlewareFunc {
 			if _, ok := AdminActorFromContext(c); ok {
 				return next(c)
 			}
-			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "snapshot_auth_required"})
+			return c.JSON(http.StatusUnauthorized, map[string]string{"error": ErrMsgSnapshotAuthRequired})
 		}
 	}
 }
@@ -170,9 +111,44 @@ func AdminClaimsFromContext(c echo.Context) (auth.AdminClaims, bool) {
 func parseAdminClaims(cfg config.Config, authHeader string) (auth.AdminClaims, error) {
 	tokenString, ok := BearerToken(authHeader)
 	if !ok {
-		return auth.AdminClaims{}, errors.New("missing_or_invalid_authorization_header")
+		return auth.AdminClaims{}, errors.New(ErrMsgMissingAuthHeader)
 	}
 	return auth.ParseAdminToken(cfg, tokenString)
+}
+
+func setJWTAdminActor(c echo.Context, cfg config.Config) error {
+	claims, err := parseAdminClaims(cfg, c.Request().Header.Get(echo.HeaderAuthorization))
+	if err != nil {
+		return err
+	}
+	c.Set(adminClaimsContextKey, claims)
+	c.Set(adminActorContextKey, AdminActor{
+		UserID:   strings.TrimSpace(claims.Subject),
+		Email:    strings.TrimSpace(claims.Email),
+		AuthType: authTypeJWT,
+	})
+	return nil
+}
+
+func setBridgeAdminActor(c echo.Context, requireUser bool) error {
+	request := c.Request()
+	userID := strings.TrimSpace(request.Header.Get("X-Admin-User-Id"))
+	if userID == "" {
+		if requireUser {
+			return errors.New(ErrMsgMissingBridgeUser)
+		}
+		return nil
+	}
+	c.Set(adminActorContextKey, AdminActor{
+		UserID:   userID,
+		Email:    strings.TrimSpace(request.Header.Get("X-Admin-User-Email")),
+		AuthType: authTypeBridge,
+	})
+	return nil
+}
+
+func unauthorized(c echo.Context, err error) error {
+	return c.JSON(http.StatusUnauthorized, map[string]string{"error": err.Error()})
 }
 
 func BearerToken(authHeader string) (string, bool) {
