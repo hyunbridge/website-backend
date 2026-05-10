@@ -1,3 +1,6 @@
+// Package config loads and validates environment-based configuration for the
+// website backend, covering HTTP, PostgreSQL, JWT, object storage, and CORS
+// settings.
 package config
 
 import (
@@ -21,6 +24,7 @@ const (
 type Config struct {
 	AppEnv                      string
 	HTTPAddr                    string
+	HTTPBodyLimit               string
 	LogLevel                    slog.Level
 	PostgresDSN                 string
 	PostgresSchema              string
@@ -32,6 +36,7 @@ type Config struct {
 	JWTAudience                 string
 	JWTSecret                   string
 	AccessTokenTTL              time.Duration
+	RefreshTokenTTL             time.Duration
 	S3Bucket                    string
 	S3Region                    string
 	S3Endpoint                  string
@@ -57,10 +62,13 @@ func Load() Config {
 	loadEnv()
 	appEnv := getEnv("APP_ENV", "development")
 	autoMigrateDefault := !strings.EqualFold(strings.TrimSpace(appEnv), "production")
+	// Note: we intentionally keep strings.EqualFold here because cfg is not
+	// constructed yet; the IsProduction() method is available after return.
 
 	return Config{
 		AppEnv:                      appEnv,
 		HTTPAddr:                    getEnv("HTTP_ADDR", ":8080"),
+		HTTPBodyLimit:               getEnv("HTTP_BODY_LIMIT", "4M"),
 		LogLevel:                    parseLogLevel(getEnv("LOG_LEVEL", "info")),
 		PostgresDSN:                 getEnv("POSTGRES_DSN", ""),
 		PostgresSchema:              getEnv("POSTGRES_SCHEMA", "app"),
@@ -72,6 +80,7 @@ func Load() Config {
 		JWTAudience:                 getEnv("JWT_AUDIENCE", "website-admin"),
 		JWTSecret:                   getEnv("JWT_SECRET", ""),
 		AccessTokenTTL:              getDurationEnv("ACCESS_TOKEN_TTL", 12*time.Hour),
+		RefreshTokenTTL:             getDurationEnv("REFRESH_TOKEN_TTL", 7*24*time.Hour),
 		S3Bucket:                    getEnv("S3_BUCKET", ""),
 		S3Region:                    getEnv("S3_REGION", "auto"),
 		S3Endpoint:                  getEnv("S3_ENDPOINT", ""),
@@ -94,6 +103,11 @@ func Load() Config {
 	}
 }
 
+// IsProduction reports whether the application is running in production mode.
+func (cfg Config) IsProduction() bool {
+	return strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production")
+}
+
 func (cfg Config) ValidateForServer() error {
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
 		return fmt.Errorf("POSTGRES_DSN is required")
@@ -110,6 +124,9 @@ func (cfg Config) ValidateForServer() error {
 	if cfg.AccessTokenTTL <= 0 {
 		return fmt.Errorf("ACCESS_TOKEN_TTL must be greater than 0")
 	}
+	if cfg.RefreshTokenTTL <= 0 {
+		return fmt.Errorf("REFRESH_TOKEN_TTL must be greater than 0")
+	}
 	if cfg.ProtectedEmailTokenTTL <= 0 {
 		return fmt.Errorf("PROTECTED_EMAIL_TOKEN_TTL must be greater than 0")
 	}
@@ -119,7 +136,7 @@ func (cfg Config) ValidateForServer() error {
 	if strings.TrimSpace(cfg.ProtectedEmail) != "" && strings.TrimSpace(cfg.ProtectedEmailTokenSecret) == "" {
 		return fmt.Errorf("PROTECTED_EMAIL_TOKEN_SECRET is required")
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") {
+	if cfg.IsProduction() {
 		if err := validateRequiredSecret("JWT_SECRET", cfg.JWTSecret, minProductionSecretLength, "change-me"); err != nil {
 			return err
 		}
@@ -152,7 +169,7 @@ func (cfg Config) ValidateForServer() error {
 	if err := validateObjectStorageConfig(cfg); err != nil {
 		return err
 	}
-	if err := validateCORSOrigins(cfg.CORSAllowedOrigins, strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production")); err != nil {
+	if err := validateCORSOrigins(cfg.CORSAllowedOrigins, cfg.IsProduction()); err != nil {
 		return err
 	}
 
@@ -170,7 +187,7 @@ func validateObjectStorageConfig(cfg Config) error {
 	if configuredCount > 0 && configuredCount < len(values) {
 		return fmt.Errorf("S3_BUCKET, S3_ENDPOINT, S3_ACCESS_KEY, and S3_SECRET_KEY must be configured together")
 	}
-	if strings.EqualFold(strings.TrimSpace(cfg.AppEnv), "production") && configuredCount == len(values) && strings.TrimSpace(cfg.S3PublicBaseURL) == "" {
+	if cfg.IsProduction() && configuredCount == len(values) && strings.TrimSpace(cfg.S3PublicBaseURL) == "" {
 		return fmt.Errorf("S3_PUBLIC_BASE_URL is required when object storage is configured in production")
 	}
 	return nil

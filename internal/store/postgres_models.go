@@ -119,6 +119,17 @@ type projectContentModel struct {
 	Links         []byte `bun:"links,notnull,type:jsonb,default:'[]'::jsonb"`
 }
 
+type refreshTokenModel struct {
+	bun.BaseModel `bun:"alias:refresh_token"`
+
+	ID        string    `bun:"id,pk,type:text"`
+	AdminID   string    `bun:"admin_id,notnull,type:text"`
+	TokenHash string    `bun:"token_hash,notnull,unique,type:text"`
+	ExpiresAt time.Time `bun:"expires_at,notnull"`
+	Revoked   bool      `bun:"revoked,notnull,default:false"`
+	CreatedAt time.Time `bun:"created_at,notnull,default:now()"`
+}
+
 type pageContentModel struct {
 	bun.BaseModel `bun:"alias:page_content"`
 

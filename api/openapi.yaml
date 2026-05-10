@@ -137,11 +137,16 @@ paths:
           schema:
             type: integer
             format: int32
+            minimum: 1
+            default: 1
         - in: query
           name: pageSize
           schema:
             type: integer
             format: int32
+            minimum: 1
+            maximum: 100
+            default: 100
         - in: query
           name: tagId
           schema:
@@ -160,6 +165,18 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/PostDTO"
+        "400":
+          description: Invalid pagination query
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Snapshot access requires admin authentication
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Snapshot not found
           content:
@@ -195,6 +212,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PostDTO"
+        "401":
+          description: Snapshot access requires admin authentication
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Post not found
           content:
@@ -453,11 +476,11 @@ paths:
                   type: string
       responses:
         "200":
-          description: Access token
+          description: Token pair (access and refresh)
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AccessToken"
+                $ref: "#/components/schemas/TokenPair"
         "400":
           description: Invalid credentials shape or missing captcha
           content:
@@ -466,6 +489,60 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "401":
           description: Invalid credentials or captcha verification failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/token/refresh:
+    post:
+      tags: [auth]
+      summary: Refresh an expired access token using a refresh token (rotation)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken:
+                  type: string
+      responses:
+        "200":
+          description: New token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Invalid or revoked refresh token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/v1/admin/logout:
+    post:
+      tags: [auth]
+      summary: Revoke all refresh tokens for the current admin
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Tokens revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OkResponse"
+        "401":
+          description: Missing or invalid token
           content:
             application/json:
               schema:
@@ -643,11 +720,16 @@ paths:
           schema:
             type: integer
             format: int32
+            minimum: 1
+            default: 1
         - in: query
           name: pageSize
           schema:
             type: integer
             format: int32
+            minimum: 1
+            maximum: 100
+            default: 100
         - in: query
           name: tagId
           schema:
@@ -661,6 +743,18 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/PostDTO"
+        "400":
+          description: Invalid pagination query
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     post:
       tags: [admin-content]
       summary: Create a post shell
@@ -1908,6 +2002,18 @@ components:
       required: [accessToken, expiresIn]
       properties:
         accessToken:
+          type: string
+        expiresIn:
+          type: integer
+          format: int64
+
+    TokenPair:
+      type: object
+      required: [accessToken, refreshToken, expiresIn]
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
           type: string
         expiresIn:
           type: integer

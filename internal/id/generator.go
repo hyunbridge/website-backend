@@ -1,3 +1,5 @@
+// Package id generates lexicographically sortable ULID identifiers for
+// persisted records using a monotonic entropy source.
 package id
 
 import (

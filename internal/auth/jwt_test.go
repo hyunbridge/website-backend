@@ -69,6 +69,47 @@ func TestIssueAdminToken(t *testing.T) {
 	if typedClaims.Subject != "admin-1" || typedClaims.Role != "admin" || typedClaims.Email != "admin@example.com" {
 		t.Fatalf("ParseAdminToken() = %#v, want admin claims", typedClaims)
 	}
+	if strings.TrimSpace(typedClaims.ID) == "" {
+		t.Fatalf("ParseAdminToken() ID is empty, want jwt id")
+	}
+}
+
+func TestIssueTokenPairGeneratesDistinctTokensAtSameIssuedAt(t *testing.T) {
+	cfg := config.Config{
+		JWTSecret:       "test-secret",
+		JWTIssuer:       "issuer",
+		JWTAudience:     "audience",
+		AccessTokenTTL:  time.Hour,
+		RefreshTokenTTL: 24 * time.Hour,
+	}
+	fixedNow := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	service := TokenService{
+		cfg: cfg,
+		now: func() time.Time {
+			return fixedNow
+		},
+	}
+	profile := store.AdminProfile{
+		ID:       "admin-1",
+		Email:    "admin@example.com",
+		Username: "admin",
+	}
+
+	first, err := service.IssueTokenPair(profile)
+	if err != nil {
+		t.Fatalf("IssueTokenPair() first error = %v", err)
+	}
+	second, err := service.IssueTokenPair(profile)
+	if err != nil {
+		t.Fatalf("IssueTokenPair() second error = %v", err)
+	}
+
+	if first.AccessToken == second.AccessToken {
+		t.Fatalf("access tokens are identical for same issued-at timestamp")
+	}
+	if first.RefreshToken == second.RefreshToken {
+		t.Fatalf("refresh tokens are identical for same issued-at timestamp")
+	}
 }
 
 func TestIssueAdminTokenRequiresSecretAndSubject(t *testing.T) {

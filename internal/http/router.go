@@ -1,3 +1,5 @@
+// Package http provides the Echo router, middleware configuration, and HTTP
+// request handlers for the website backend API.
 package http
 
 import (
@@ -57,7 +59,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps RouterDependencies) 
 
 	e.Use(middleware.RequestID())
 	e.Use(middleware.Recover())
-	e.Use(middleware.BodyLimit("4M"))
+	e.Use(middleware.BodyLimit(cfg.HTTPBodyLimit))
 	e.Use(middleware.SecureWithConfig(middleware.SecureConfig{
 		XSSProtection:         "1; mode=block",
 		ContentTypeNosniff:    "nosniff",
@@ -126,6 +128,8 @@ func NewRouter(cfg config.Config, logger *slog.Logger, deps RouterDependencies) 
 	api.GET("/contact/email-status", deps.InfrastructureHandler.CheckProtectedEmail, publicChallengeRateLimit)
 	api.GET("/cv/content", deps.InfrastructureHandler.GetCVContent)
 	api.POST("/admin/login", deps.AuthHandler.Login, loginRateLimit)
+	api.POST("/admin/token/refresh", deps.AuthHandler.Refresh)
+	api.POST("/admin/logout", deps.AuthHandler.Logout, adminJWT)
 	api.GET("/admin/me", deps.AuthHandler.Me, adminJWT)
 	api.POST("/assets/presign", deps.InfrastructureHandler.CreatePresignedUpload, adminJWT)
 	api.POST("/assets/complete", deps.InfrastructureHandler.CompleteAssetUpload, adminJWT)

@@ -1,3 +1,5 @@
+// Package app wires together all server dependencies and provides the
+// application entry point for the API server including background workers.
 package app
 
 import (
@@ -48,7 +50,7 @@ func NewServer(cfg config.Config, logger *slog.Logger) (*echo.Echo, func() error
 	router := httpx.NewRouter(cfg, logger, httpx.RouterDependencies{
 		HealthHandler:           handler.NewHealthHandler(cfg, postgresStore),
 		ContentHandler:          handler.NewContentHandler(publicService),
-		AuthHandler:             handler.NewAuthHandler(cfg, tokenService, workspaceStore),
+		AuthHandler:             handler.NewAuthHandler(cfg, tokenService, workspaceStore, workspaceStore),
 		AdminContentHandler:     handler.NewAdminContentHandler(workspaceStore),
 		AdminHomeHandler:        handler.NewAdminHomeHandler(workspaceStore),
 		PublicHomeHandler:       handler.NewPublicHomeHandler(publicService),

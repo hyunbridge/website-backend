@@ -310,6 +310,10 @@ func TestIssueProtectedEmailToken(t *testing.T) {
 	if claims["sub"] != "protected-email" {
 		t.Fatalf("sub = %v, want protected-email", claims["sub"])
 	}
+	jti, ok := claims["jti"].(string)
+	if !ok || strings.TrimSpace(jti) == "" {
+		t.Fatalf("jti is empty, want token id")
+	}
 }
 
 func TestTurnstileBypassInDevelopment(t *testing.T) {

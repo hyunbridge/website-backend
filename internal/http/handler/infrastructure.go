@@ -229,6 +229,7 @@ func (h InfrastructureHandler) issueProtectedEmailToken() (string, error) {
 	now := time.Now().UTC()
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"sub":      "protected-email",
+		"jti":      internalid.NewPersistentID(),
 		"iss":      h.cfg.ProtectedEmailTokenIssuer,
 		"aud":      h.cfg.ProtectedEmailTokenAudience,
 		"iat":      now.Unix(),
