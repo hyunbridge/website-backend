@@ -14,6 +14,10 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	var adminEmail string
 	var adminPassword string
 	var passwordFromStdin bool
@@ -27,7 +31,7 @@ func main() {
 		passwordBytes, err := io.ReadAll(os.Stdin)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "read admin password from stdin: %v\n", err)
-			os.Exit(1)
+			return 1
 		}
 		adminPassword = strings.TrimRight(string(passwordBytes), "\r\n")
 	}
@@ -35,7 +39,7 @@ func main() {
 	adminEmail = strings.TrimSpace(adminEmail)
 	if adminEmail == "" || strings.TrimSpace(adminPassword) == "" {
 		fmt.Fprintln(os.Stderr, "install requires -admin-email and either -admin-password or -admin-password-stdin")
-		os.Exit(2)
+		return 2
 	}
 
 	cfg := config.Load()
@@ -50,18 +54,19 @@ func main() {
 	)
 	if err != nil {
 		logger.Error("failed to install backend state", "error", err)
-		os.Exit(1)
+		return 1
 	}
+	defer postgresStore.Close()
+
 	if err := postgresStore.InstallAdmin(context.Background(), adminEmail, adminPassword); err != nil {
 		if store.IsBootstrapAlreadyInitialized(err) {
-			postgresStore.Close()
 			logger.Info("backend installation already initialized", "hint", "admin account already exists")
-			os.Exit(0)
+			return 0
 		}
 		logger.Error("failed to install backend state", "error", err)
-		os.Exit(1)
+		return 1
 	}
-	postgresStore.Close()
 
 	logger.Info("backend installation completed", "admin_email", adminEmail, "data_backend", "postgres")
+	return 0
 }
