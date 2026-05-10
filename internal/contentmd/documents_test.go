@@ -20,7 +20,10 @@ func TestBuildEditorialPostMarkdownUsesConsistentEmptyRepresentations(t *testing
 		BodyMarkdown:   "hello",
 	}
 
-	markdown := BuildEditorialPostMarkdown(doc)
+	markdown, err := BuildEditorialPostMarkdown(doc)
+	if err != nil {
+		t.Fatalf("BuildEditorialPostMarkdown returned error: %v", err)
+	}
 
 	assertContains(t, markdown, `id: "01HV8JQ4Z6M9S6A7M3KQX2N1YB"`)
 	assertContains(t, markdown, `summary: ""`)
@@ -46,7 +49,10 @@ func TestBuildEditorialProjectMarkdownUsesConsistentEmptyRepresentations(t *test
 		BodyMarkdown: "body",
 	}
 
-	markdown := BuildEditorialProjectMarkdown(doc)
+	markdown, err := BuildEditorialProjectMarkdown(doc)
+	if err != nil {
+		t.Fatalf("BuildEditorialProjectMarkdown returned error: %v", err)
+	}
 
 	assertContains(t, markdown, `id: "01HV8JQ4Z6M9S6A7M3KQX2N1YC"`)
 	assertContains(t, markdown, `summary: ""`)
@@ -95,6 +101,42 @@ body
 	}
 	if len(document.Links) != 0 {
 		t.Fatalf("expected no links, got %#v", document.Links)
+	}
+}
+
+func TestBuildEditorialPostMarkdownEscapesFrontmatterWithYAML(t *testing.T) {
+	t.Parallel()
+
+	doc := EditorialPostDocument{
+		ID:             "post-1",
+		Slug:           "quote-test",
+		Title:          `A "quoted" title`,
+		Summary:        "line one\nline two",
+		PublishedAt:    "",
+		CoverImage:     nil,
+		EnableComments: true,
+		Tags: []Tag{
+			{ID: "tag-1", Name: `Go \ YAML`, Slug: "go"},
+		},
+		BodyMarkdown: "body",
+	}
+
+	markdown, buildErr := BuildEditorialPostMarkdown(doc)
+	if buildErr != nil {
+		t.Fatalf("BuildEditorialPostMarkdown returned error: %v", buildErr)
+	}
+	parsed, err := ParseEditorialPostDocument([]byte(markdown))
+	if err != nil {
+		t.Fatalf("ParseEditorialPostDocument returned error: %v", err)
+	}
+	if parsed.Title != doc.Title {
+		t.Fatalf("Title = %q, want %q", parsed.Title, doc.Title)
+	}
+	if parsed.Summary != doc.Summary {
+		t.Fatalf("Summary = %q, want %q", parsed.Summary, doc.Summary)
+	}
+	if len(parsed.Tags) != 1 || parsed.Tags[0].Name != doc.Tags[0].Name {
+		t.Fatalf("Tags = %#v, want %#v", parsed.Tags, doc.Tags)
 	}
 }
 

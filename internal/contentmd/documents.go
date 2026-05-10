@@ -89,84 +89,199 @@ type markdownDocument struct {
 	body     string
 }
 
-func BuildEditorialPostMarkdown(doc EditorialPostDocument) string {
-	var builder strings.Builder
-	builder.WriteString("---\n")
-	writeFrontmatterString(&builder, "id", doc.ID)
-	writeFrontmatterString(&builder, "slug", doc.Slug)
-	writeFrontmatterString(&builder, "title", doc.Title)
-	writeFrontmatterString(&builder, "summary", doc.Summary)
-	writeFrontmatterOptionalString(&builder, "publishedAt", doc.PublishedAt)
-	writeFrontmatterBool(&builder, "enableComments", doc.EnableComments)
-	writeFrontmatterNullableString(&builder, "coverImage", doc.CoverImage)
-	writeFrontmatterTags(&builder, doc.Tags)
-	builder.WriteString("---\n\n")
-	builder.WriteString(strings.TrimSpace(strings.ReplaceAll(doc.BodyMarkdown, "\r\n", "\n")))
-	builder.WriteString("\n")
-	return builder.String()
+func BuildEditorialPostMarkdown(doc EditorialPostDocument) (string, error) {
+	return buildMarkdownDocument([]frontmatterEntry{
+		stringEntry("id", doc.ID),
+		stringEntry("slug", doc.Slug),
+		stringEntry("title", doc.Title),
+		stringEntry("summary", doc.Summary),
+		optionalStringEntry("publishedAt", doc.PublishedAt),
+		boolEntry("enableComments", doc.EnableComments),
+		nullableStringEntry("coverImage", doc.CoverImage),
+		tagsEntry(doc.Tags),
+	}, doc.BodyMarkdown)
 }
 
-func BuildEditorialProjectMarkdown(doc EditorialProjectDocument) string {
-	var builder strings.Builder
-	builder.WriteString("---\n")
-	writeFrontmatterString(&builder, "id", doc.ID)
-	writeFrontmatterString(&builder, "slug", doc.Slug)
-	writeFrontmatterString(&builder, "title", doc.Title)
-	writeFrontmatterString(&builder, "summary", doc.Summary)
-	writeFrontmatterOptionalString(&builder, "publishedAt", doc.PublishedAt)
-	writeFrontmatterInt(&builder, "sortOrder", doc.SortOrder)
-	writeFrontmatterNullableString(&builder, "coverImage", doc.CoverImage)
-	writeFrontmatterTags(&builder, doc.Tags)
-	writeFrontmatterLinks(&builder, doc.Links)
-	builder.WriteString("---\n\n")
-	builder.WriteString(strings.TrimSpace(strings.ReplaceAll(doc.BodyMarkdown, "\r\n", "\n")))
-	builder.WriteString("\n")
-	return builder.String()
+func BuildEditorialProjectMarkdown(doc EditorialProjectDocument) (string, error) {
+	return buildMarkdownDocument([]frontmatterEntry{
+		stringEntry("id", doc.ID),
+		stringEntry("slug", doc.Slug),
+		stringEntry("title", doc.Title),
+		stringEntry("summary", doc.Summary),
+		optionalStringEntry("publishedAt", doc.PublishedAt),
+		intEntry("sortOrder", doc.SortOrder),
+		nullableStringEntry("coverImage", doc.CoverImage),
+		tagsEntry(doc.Tags),
+		linksEntry(doc.Links),
+	}, doc.BodyMarkdown)
 }
 
-func BuildPostMarkdown(doc PostDocument) string {
-	var builder strings.Builder
-	builder.WriteString("---\n")
-	writeFrontmatterString(&builder, "id", doc.ID)
-	writeFrontmatterString(&builder, "slug", doc.Slug)
-	writeFrontmatterString(&builder, "title", doc.Title)
-	writeFrontmatterString(&builder, "summary", doc.Summary)
-	writeFrontmatterString(&builder, "createdAt", doc.CreatedAt)
-	writeFrontmatterOptionalString(&builder, "publishedAt", doc.PublishedAt)
-	writeFrontmatterBool(&builder, "enableComments", doc.EnableComments)
-	writeFrontmatterNullableString(&builder, "coverImage", doc.CoverImage)
-	writeFrontmatterString(&builder, "authorName", doc.AuthorName)
-	writeFrontmatterNullableString(&builder, "authorAvatarUrl", doc.AuthorAvatarURL)
-	writeFrontmatterOptionalString(&builder, "createdBy", doc.CreatedBy)
-	writeFrontmatterNullableString(&builder, "changeDescription", doc.ChangeDescription)
-	writeFrontmatterTags(&builder, doc.Tags)
-	builder.WriteString("---\n\n")
-	builder.WriteString(strings.TrimSpace(strings.ReplaceAll(doc.BodyMarkdown, "\r\n", "\n")))
-	builder.WriteString("\n")
-	return builder.String()
+func BuildPostMarkdown(doc PostDocument) (string, error) {
+	return buildMarkdownDocument([]frontmatterEntry{
+		stringEntry("id", doc.ID),
+		stringEntry("slug", doc.Slug),
+		stringEntry("title", doc.Title),
+		stringEntry("summary", doc.Summary),
+		stringEntry("createdAt", doc.CreatedAt),
+		optionalStringEntry("publishedAt", doc.PublishedAt),
+		boolEntry("enableComments", doc.EnableComments),
+		nullableStringEntry("coverImage", doc.CoverImage),
+		stringEntry("authorName", doc.AuthorName),
+		nullableStringEntry("authorAvatarUrl", doc.AuthorAvatarURL),
+		optionalStringEntry("createdBy", doc.CreatedBy),
+		nullableStringEntry("changeDescription", doc.ChangeDescription),
+		tagsEntry(doc.Tags),
+	}, doc.BodyMarkdown)
 }
 
-func BuildProjectMarkdown(doc ProjectDocument) string {
+func BuildProjectMarkdown(doc ProjectDocument) (string, error) {
+	return buildMarkdownDocument([]frontmatterEntry{
+		stringEntry("id", doc.ID),
+		stringEntry("slug", doc.Slug),
+		stringEntry("title", doc.Title),
+		stringEntry("summary", doc.Summary),
+		stringEntry("createdAt", doc.CreatedAt),
+		optionalStringEntry("publishedAt", doc.PublishedAt),
+		intEntry("sortOrder", doc.SortOrder),
+		nullableStringEntry("coverImage", doc.CoverImage),
+		stringEntry("ownerName", doc.OwnerName),
+		nullableStringEntry("ownerAvatarUrl", doc.OwnerAvatarURL),
+		optionalStringEntry("createdBy", doc.CreatedBy),
+		nullableStringEntry("changeDescription", doc.ChangeDescription),
+		tagsEntry(doc.Tags),
+		linksEntry(doc.Links),
+	}, doc.BodyMarkdown)
+}
+
+type frontmatterEntry struct {
+	key   string
+	value *yaml.Node
+}
+
+func buildMarkdownDocument(entries []frontmatterEntry, body string) (string, error) {
+	mapping := &yaml.Node{Kind: yaml.MappingNode}
+	for _, entry := range entries {
+		mapping.Content = append(mapping.Content, yamlKeyNode(entry.key), entry.value)
+	}
+
+	payload, err := yaml.Marshal(mapping)
+	if err != nil {
+		return "", err
+	}
 	var builder strings.Builder
 	builder.WriteString("---\n")
-	writeFrontmatterString(&builder, "id", doc.ID)
-	writeFrontmatterString(&builder, "slug", doc.Slug)
-	writeFrontmatterString(&builder, "title", doc.Title)
-	writeFrontmatterString(&builder, "summary", doc.Summary)
-	writeFrontmatterString(&builder, "createdAt", doc.CreatedAt)
-	writeFrontmatterOptionalString(&builder, "publishedAt", doc.PublishedAt)
-	writeFrontmatterInt(&builder, "sortOrder", doc.SortOrder)
-	writeFrontmatterNullableString(&builder, "coverImage", doc.CoverImage)
-	writeFrontmatterString(&builder, "ownerName", doc.OwnerName)
-	writeFrontmatterNullableString(&builder, "ownerAvatarUrl", doc.OwnerAvatarURL)
-	writeFrontmatterOptionalString(&builder, "createdBy", doc.CreatedBy)
-	writeFrontmatterNullableString(&builder, "changeDescription", doc.ChangeDescription)
-	writeFrontmatterTags(&builder, doc.Tags)
-	writeFrontmatterLinks(&builder, doc.Links)
+	builder.Write(payload)
 	builder.WriteString("---\n\n")
-	builder.WriteString(strings.TrimSpace(strings.ReplaceAll(doc.BodyMarkdown, "\r\n", "\n")))
+	builder.WriteString(strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n")))
 	builder.WriteString("\n")
-	return builder.String()
+	return builder.String(), nil
+}
+
+func stringEntry(key string, value string) frontmatterEntry {
+	return frontmatterEntry{key: key, value: yamlStringNode(value)}
+}
+
+func optionalStringEntry(key string, value string) frontmatterEntry {
+	if strings.TrimSpace(value) == "" {
+		return frontmatterEntry{key: key, value: yamlNullNode()}
+	}
+	return stringEntry(key, value)
+}
+
+func nullableStringEntry(key string, value *string) frontmatterEntry {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return frontmatterEntry{key: key, value: yamlNullNode()}
+	}
+	return stringEntry(key, *value)
+}
+
+func boolEntry(key string, value bool) frontmatterEntry {
+	return frontmatterEntry{
+		key: key,
+		value: &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   "!!bool",
+			Value: strconv.FormatBool(value),
+		},
+	}
+}
+
+func intEntry(key string, value int) frontmatterEntry {
+	return frontmatterEntry{
+		key: key,
+		value: &yaml.Node{
+			Kind:  yaml.ScalarNode,
+			Tag:   "!!int",
+			Value: strconv.Itoa(value),
+		},
+	}
+}
+
+func tagsEntry(tags []Tag) frontmatterEntry {
+	items := make([]*yaml.Node, 0, len(tags))
+	for _, tag := range tags {
+		items = append(items, yamlMappingNode([]frontmatterEntry{
+			stringEntry("id", tag.ID),
+			stringEntry("name", tag.Name),
+			stringEntry("slug", tag.Slug),
+		}))
+	}
+	return frontmatterEntry{key: "tags", value: yamlSequenceNode(items)}
+}
+
+func linksEntry(links []Link) frontmatterEntry {
+	items := make([]*yaml.Node, 0, len(links))
+	for _, link := range links {
+		items = append(items, yamlMappingNode([]frontmatterEntry{
+			stringEntry("id", link.ID),
+			stringEntry("label", link.Label),
+			stringEntry("url", link.URL),
+			nullableStringEntry("linkType", link.LinkType),
+			intEntry("sortOrder", link.SortOrder),
+		}))
+	}
+	return frontmatterEntry{key: "links", value: yamlSequenceNode(items)}
+}
+
+func yamlMappingNode(entries []frontmatterEntry) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	for _, entry := range entries {
+		node.Content = append(node.Content, yamlKeyNode(entry.key), entry.value)
+	}
+	return node
+}
+
+func yamlSequenceNode(items []*yaml.Node) *yaml.Node {
+	node := &yaml.Node{Kind: yaml.SequenceNode}
+	for _, item := range items {
+		node.Content = append(node.Content, item)
+	}
+	return node
+}
+
+func yamlStringNode(value string) *yaml.Node {
+	return &yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Tag:   "!!str",
+		Value: value,
+		Style: yaml.DoubleQuotedStyle,
+	}
+}
+
+func yamlKeyNode(value string) *yaml.Node {
+	return &yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Tag:   "!!str",
+		Value: value,
+	}
+}
+
+func yamlNullNode() *yaml.Node {
+	return &yaml.Node{
+		Kind:  yaml.ScalarNode,
+		Tag:   "!!null",
+		Value: "null",
+	}
 }
 
 func ParseEditorialPostDocument(payload []byte) (EditorialPostDocument, error) {
@@ -391,70 +506,4 @@ func nilIfEmpty(value string) *string {
 	}
 	copyValue := value
 	return &copyValue
-}
-
-func writeFrontmatterString(builder *strings.Builder, key string, value string) {
-	builder.WriteString(key + `: "` + escapeFrontmatter(value) + "\"\n")
-}
-
-func writeFrontmatterOptionalString(builder *strings.Builder, key string, value string) {
-	if strings.TrimSpace(value) == "" {
-		builder.WriteString(key + ": null\n")
-		return
-	}
-	writeFrontmatterString(builder, key, value)
-}
-
-func writeFrontmatterNullableString(builder *strings.Builder, key string, value *string) {
-	if value == nil || strings.TrimSpace(*value) == "" {
-		builder.WriteString(key + ": null\n")
-		return
-	}
-	writeFrontmatterString(builder, key, *value)
-}
-
-func writeFrontmatterTags(builder *strings.Builder, tags []Tag) {
-	if len(tags) == 0 {
-		builder.WriteString("tags: []\n")
-		return
-	}
-	builder.WriteString("tags:\n")
-	for _, tag := range tags {
-		builder.WriteString(`  - id: "` + escapeFrontmatter(tag.ID) + "\"\n")
-		builder.WriteString(`    name: "` + escapeFrontmatter(tag.Name) + "\"\n")
-		builder.WriteString(`    slug: "` + escapeFrontmatter(tag.Slug) + "\"\n")
-	}
-}
-
-func writeFrontmatterLinks(builder *strings.Builder, links []Link) {
-	if len(links) == 0 {
-		builder.WriteString("links: []\n")
-		return
-	}
-	builder.WriteString("links:\n")
-	for _, link := range links {
-		builder.WriteString(`  - id: "` + escapeFrontmatter(link.ID) + "\"\n")
-		builder.WriteString(`    label: "` + escapeFrontmatter(link.Label) + "\"\n")
-		builder.WriteString(`    url: "` + escapeFrontmatter(link.URL) + "\"\n")
-		if link.LinkType != nil {
-			builder.WriteString(`    linkType: "` + escapeFrontmatter(*link.LinkType) + "\"\n")
-		} else {
-			builder.WriteString("    linkType: null\n")
-		}
-		builder.WriteString("    sortOrder: " + strconv.Itoa(link.SortOrder) + "\n")
-	}
-}
-
-func writeFrontmatterBool(builder *strings.Builder, key string, value bool) {
-	builder.WriteString(key + ": " + strconv.FormatBool(value) + "\n")
-}
-
-func writeFrontmatterInt(builder *strings.Builder, key string, value int) {
-	builder.WriteString(key + ": " + strconv.Itoa(value) + "\n")
-}
-
-func escapeFrontmatter(value string) string {
-	value = strings.ReplaceAll(value, `\`, `\\`)
-	value = strings.ReplaceAll(value, "\n", " ")
-	return strings.ReplaceAll(value, `"`, `\"`)
 }
